@@ -1,4 +1,6 @@
-import { Prisma } from "@sparq/database/src/generated/prisma/client";
+import type { ConversationState } from "../types/conversationState";
+import { completeRequest } from "../services/store/sql.conversation.store";
+import { Prisma } from "@sparq/database/dist/generated/prisma/client";
 import { BaseRepository } from "./base.repository";
 
 function advisoryLockKey(scope: string): bigint {
@@ -25,28 +27,87 @@ export class BookingRepository extends BaseRepository {
    * same scope can't double-book the same provider or resource.
    */
   async createChecked(
-    scope: string,
+    state: ConversationState,
     data: Prisma.BookingCreateInput,
-    clashes: { ownerIds: string[]; startTime: Date; endTime: Date; bufferMinutes: number },
+    clashes: {
+      ownerIds: string[];
+      startTime: Date;
+      endTime: Date;
+      bufferMinutes: number;
+    },
   ) {
+    const userId = data.user.connect?.id;
+    const customerId = data.customer?.connect?.id;
+    const serviceId = data.service?.connect?.id;
+    if (
+      !userId ||
+      !customerId ||
+      !serviceId ||
+      serviceId !== state.data.selectedServiceId
+    )
+      throw new Error("Invalid booking scope");
     return this.prisma.$transaction(async (tx) => {
+      // Lock across services and midnight boundaries for shared resources.
+      const scope = "booking:" + userId;
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(${advisoryLockKey(scope)})`;
+      // Coordinate with the dashboard's existing per-service lock as well.
+      const apiScope = `booking:${serviceId}:${clashes.startTime.toISOString().slice(0, 10)}`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${advisoryLockKey(apiScope)})`;
+      await tx.service.findUniqueOrThrow({
+        where: {
+          id: serviceId,
+          userId,
+          requiresPartySize: data.partySize != null,
+        },
+      });
+      if (data.partySize != null) {
+        if (!state.data.tableId) throw new Error("Missing table");
+        await tx.resource.findUniqueOrThrow({
+          where: {
+            id: state.data.tableId,
+            userId,
+            isActive: true,
+            kind: "TABLE",
+            OR: [{ capacity: null }, { capacity: { gte: data.partySize } }],
+          },
+        });
+      }
+
       const pad = clashes.bufferMinutes * 60_000;
-      for (const ownerId of clashes.ownerIds) {
+      const blocked=await tx.timeOff.findFirst({where:{
+        userId,startDate:{lt:new Date(clashes.endTime.getTime()+pad)},endDate:{gt:clashes.startTime},
+        OR:[{staffId:null,resourceId:null},{staffId:{in:clashes.ownerIds}},{resourceId:{in:clashes.ownerIds}}]
+      },select:{id:true}});
+      if(blocked) throw new Error("SLOT_TAKEN");
+      // Unassigned appointments still occupy their service's time slot.
+      for (const ownerId of clashes.ownerIds.length
+        ? clashes.ownerIds
+        : [null]) {
         const clash = await tx.booking.findFirst({
           where: {
+            userId,
             status: { notIn: ["CANCELLED"] },
             startTime: { lt: new Date(clashes.endTime.getTime() + pad) },
             endTime: { gt: new Date(clashes.startTime.getTime() - pad) },
-            allocations: {
-              some: { OR: [{ staffId: ownerId }, { resourceId: ownerId }] },
-            },
+            ...(ownerId
+              ? {
+                  allocations: {
+                    some: {
+                      OR: [{ staffId: ownerId }, { resourceId: ownerId }],
+                    },
+                  },
+                }
+              : { serviceId }),
           },
           select: { id: true },
         });
         if (clash) throw new Error("SLOT_TAKEN");
       }
-      return tx.booking.create({ data });
+      const booking = await tx.booking.create({ data });
+      await completeRequest(tx, state, customerId, userId, {
+        bookingId: booking.id,
+      });
+      return booking;
     });
   }
 
@@ -65,7 +126,12 @@ export class BookingRepository extends BaseRepository {
         startTime: { lt: windowEnd },
         endTime: { gt: windowStart },
         allocations: {
-          some: { OR: [{ staffId: { in: ownerIds } }, { resourceId: { in: ownerIds } }] },
+          some: {
+            OR: [
+              { staffId: { in: ownerIds } },
+              { resourceId: { in: ownerIds } },
+            ],
+          },
         },
       },
       select: {

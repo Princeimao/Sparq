@@ -46,12 +46,9 @@ export async function loadSubscriptionSnapshot(
 
 /** Live usage counters for quota checks (messages this period, etc.). */
 export async function getUsageCounters(userId: string) {
-  const sub = await prisma.subscription.findUnique({
-    where: { userId },
-    select: { currentPeriodStart: true },
-  });
-  const periodStart = sub?.currentPeriodStart ?? new Date(0);
-  const [monthlyMessagesUsed, activeWorkflows] = await Promise.all([
+  const now = new Date();
+  const periodStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  const [monthlyMessagesUsed, activeWorkflows, products, services] = await Promise.all([
     prisma.message.count({
       where: {
         userId,
@@ -61,8 +58,10 @@ export async function getUsageCounters(userId: string) {
     }),
     // Published WhatsApp flows stand in for the "active workflows" quota.
     prisma.flow.count({ where: { userId, status: "PUBLISHED" } }),
+    prisma.product.count({ where: { userId } }),
+    prisma.service.count({ where: { userId } }),
   ]);
-  return { monthlyMessagesUsed, activeWorkflows, catalogItems: 0 };
+  return { monthlyMessagesUsed, activeWorkflows, catalogItems: products + services };
 }
 
 export async function checkJobEntitlement(

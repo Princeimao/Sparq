@@ -143,22 +143,14 @@ export default function ProductsPage() {
   );
 
   return (
-    <div className="relative p-6 max-w-7xl mx-auto space-y-5">
-      {!reduceMotion && (
-        <motion.div
-          aria-hidden
-          className="pointer-events-none absolute -top-24 right-0 size-72 rounded-full bg-brand/10 blur-[110px]"
-          animate={{ x: [0, -20, 0], y: [0, 20, 0] }}
-          transition={{ duration: 14, repeat: Infinity, ease: "easeInOut" }}
-        />
-      )}
+    <div className="sp-directory relative p-6 max-w-7xl mx-auto space-y-5">
 
       {/* Header */}
       <motion.div
         initial={reduceMotion ? false : { opacity: 0, y: 16 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.45, ease: EASE }}
-        className="relative flex flex-col sm:flex-row sm:items-end gap-4"
+        className="sp-directory-heading"
       >
         <div>
           <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-brand">
@@ -168,10 +160,10 @@ export default function ProductsPage() {
             Products
           </h1>
           <p className="text-[15px] text-ink/55 mt-1.5">
-            Everything customers can order over WhatsApp.
+            Manage prices, photos and stock for WhatsApp orders.
           </p>
         </div>
-        <div className="flex items-center gap-2 sm:ml-auto">
+        <div className="sp-directory-actions">
           <div className="relative">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-3.5 text-ink/40" />
             <input
@@ -185,7 +177,7 @@ export default function ProductsPage() {
           <motion.button
             whileTap={{ scale: 0.96 }}
             onClick={openCreateDrawer}
-            className="h-10 inline-flex items-center gap-1.5 rounded-full bg-ink px-4 text-[13px] font-medium text-white hover:bg-brand transition-colors"
+            className="sp-btn"
           >
             <Plus className="size-4" /> Add product
           </motion.button>
@@ -224,7 +216,7 @@ export default function ProductsPage() {
         <motion.div
           initial={reduceMotion ? false : { opacity: 0, y: 16 }}
           animate={{ opacity: 1, y: 0 }}
-          className="relative flex flex-col items-center justify-center py-20 text-center rounded-[1.6rem] bg-ink/[0.035]"
+          className="relative flex flex-col items-center justify-center py-20 text-center sp-empty"
         >
           <span className="flex size-14 items-center justify-center rounded-[1.2rem] bg-ink text-white">
             <Package className="size-7" />
@@ -259,10 +251,10 @@ export default function ProductsPage() {
                   animate={{ opacity: 1, y: 0 }}
                   exit={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.94 }}
                   transition={{ delay: Math.min(i * 0.04, 0.3), duration: 0.35, ease: EASE }}
-                  className="group rounded-[1.4rem] bg-ink/[0.045] hover:bg-ink/[0.065] transition-colors overflow-hidden flex flex-col"
+                  className="sp-product group overflow-hidden flex flex-col"
                 >
                   {/* Image */}
-                  <div className="relative aspect-[4/3] overflow-hidden bg-ink/[0.05]">
+                  <div className="sp-print relative aspect-[4/3] overflow-hidden">
                     {product.image ? (
                       <div className={cn("size-full", state === "out" && "[&_img]:grayscale [&_img]:opacity-70")}>
                         <ReadableImage
@@ -274,7 +266,7 @@ export default function ProductsPage() {
                       </div>
                     ) : (
                       <span className="absolute inset-0 flex items-center justify-center">
-                        <Package className="size-10 text-ink/20" />
+                        <span aria-hidden className="sp-monogram">{product.name.trim().slice(0,1)}</span>
                       </span>
                     )}
                     <span
@@ -286,7 +278,7 @@ export default function ProductsPage() {
                     >
                       {STOCK_LABEL[state](product.stock)}
                     </span>
-                    <span className="absolute right-2.5 top-2.5 flex gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                    <span className="absolute right-2.5 top-2.5 flex gap-1 opacity-70 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                       <button
                         onClick={() => openUpdateDrawer(product)}
                         aria-label={`Edit ${product.name}`}
@@ -304,7 +296,7 @@ export default function ProductsPage() {
                     </span>
                   </div>
                   {/* Body */}
-                  <div className="p-4 flex flex-col gap-1 flex-1">
+                  <div className="py-4 flex flex-col gap-1 flex-1">
                     <div className="flex items-start justify-between gap-2">
                       <h3 className="font-semibold text-[15px] tracking-tight text-ink leading-snug line-clamp-1">
                         {product.name}

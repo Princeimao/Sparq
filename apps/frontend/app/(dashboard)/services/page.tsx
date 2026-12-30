@@ -4,19 +4,12 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { api } from "@/lib/api";
 import { toast } from "sonner";
-import {
-  Plus,
-  Briefcase,
-  Pencil,
-  Trash2,
-  Clock,
-  Search,
-} from "lucide-react";
+import { Plus, CalendarPlus, Briefcase, Pencil, Trash2, Clock, Search } from "lucide-react";
 import { ServiceDrawer } from "@/components/services/ServiceDrawer";
+import { NewBookingDialog } from "@/components/calendar/NewBookingDialog";
 import { ServiceWizard } from "@/components/wizards/ServiceWizard";
 import { SlidePills } from "@/components/bits/SlidePills";
 import { useConfirm } from "@/components/ui/confirm";
-import { cn } from "@/lib/utils";
 
 export interface Service {
   id: string;
@@ -58,6 +51,7 @@ export default function ServicesPage() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [wizardOpen, setWizardOpen] = useState(false);
   const [selectedService, setSelectedService] = useState<Service | null>(null);
+  const [bookingService, setBookingService] = useState("");
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<ModeFilter>("all");
 
@@ -125,41 +119,41 @@ export default function ServicesPage() {
     return services.filter((s) => {
       const mode = modeOf(s);
       if (filter !== "all" && mode !== filter) return false;
-      if (q && !s.name.toLowerCase().includes(q)) return false;
+      if (
+        q &&
+        ![
+          s.name,
+          ...(s.staff ?? []).map((p) => p.name),
+          ...(s.resourceLinks ?? []).map((l) => l.resource.name),
+        ]
+          .join(" ")
+          .toLowerCase()
+          .includes(q)
+      )
+        return false;
       return true;
     });
   }, [services, query, filter]);
 
   return (
-    <div className="relative p-6 max-w-7xl mx-auto space-y-5">
-      {!reduceMotion && (
-        <motion.div
-          aria-hidden
-          className="pointer-events-none absolute -top-24 right-0 size-72 rounded-full bg-brand/10 blur-[110px]"
-          animate={{ x: [0, -20, 0], y: [0, 20, 0] }}
-          transition={{ duration: 14, repeat: Infinity, ease: "easeInOut" }}
-        />
-      )}
-
+    <div className="sp-directory relative p-6 max-w-7xl mx-auto space-y-5">
       {/* Header */}
       <motion.div
         initial={reduceMotion ? false : { opacity: 0, y: 16 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.45, ease: EASE }}
-        className="relative flex flex-col sm:flex-row sm:items-end gap-4"
+        className="sp-directory-heading"
       >
         <div>
           <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-brand">
-            Bookable · {services.length} service{services.length === 1 ? "" : "s"}
+            Catalog · {services.length} service{services.length === 1 ? "" : "s"}
           </p>
-          <h1 className="text-4xl font-semibold tracking-[-0.03em] text-ink mt-1">
-            Services
-          </h1>
+          <h1 className="text-4xl font-semibold tracking-[-0.03em] text-ink mt-1">Services</h1>
           <p className="text-[15px] text-ink/55 mt-1.5">
-            What customers book — and who fulfils it.
+            Set prices, assign providers and book a service.
           </p>
         </div>
-        <div className="flex items-center gap-2 sm:ml-auto">
+        <div className="sp-directory-actions">
           <div className="relative">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-3.5 text-ink/40" />
             <input
@@ -172,8 +166,11 @@ export default function ServicesPage() {
           </div>
           <motion.button
             whileTap={{ scale: 0.96 }}
-            onClick={() => { setSelectedService(null); setWizardOpen(true); }}
-            className="h-10 inline-flex items-center gap-1.5 rounded-full bg-ink px-4 text-[13px] font-medium text-white hover:bg-brand transition-colors"
+            onClick={() => {
+              setSelectedService(null);
+              setWizardOpen(true);
+            }}
+            className="sp-btn"
           >
             <Plus className="size-4" /> Add service
           </motion.button>
@@ -207,7 +204,7 @@ export default function ServicesPage() {
         <motion.div
           initial={reduceMotion ? false : { opacity: 0, y: 16 }}
           animate={{ opacity: 1, y: 0 }}
-          className="relative flex flex-col items-center justify-center py-20 text-center rounded-[1.6rem] bg-ink/[0.035]"
+          className="relative flex flex-col items-center justify-center py-20 text-center sp-empty"
         >
           <span className="flex size-14 items-center justify-center rounded-[1.2rem] bg-ink text-white">
             <Briefcase className="size-7" />
@@ -218,7 +215,10 @@ export default function ServicesPage() {
           </p>
           <motion.button
             whileTap={{ scale: 0.96 }}
-            onClick={() => { setSelectedService(null); setWizardOpen(true); }}
+            onClick={() => {
+              setSelectedService(null);
+              setWizardOpen(true);
+            }}
             className="h-11 inline-flex items-center gap-1.5 rounded-full bg-ink px-5 text-sm font-medium text-white hover:bg-brand transition-colors"
           >
             <Plus className="size-4" /> Add service
@@ -230,7 +230,7 @@ export default function ServicesPage() {
           <p className="text-xs text-ink/50 mt-1">Try a different search or filter.</p>
         </div>
       ) : (
-        <motion.div layout className="relative grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+        <motion.div layout className="sp-service-list">
           <AnimatePresence mode="popLayout">
             {visible.map((service, i) => {
               const mode = modeOf(service);
@@ -243,96 +243,62 @@ export default function ServicesPage() {
                   animate={{ opacity: 1, y: 0 }}
                   exit={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.94 }}
                   transition={{ delay: Math.min(i * 0.04, 0.3), duration: 0.35, ease: EASE }}
-                  className="group rounded-[1.4rem] bg-ink/[0.045] hover:bg-ink/[0.065] transition-colors p-5 flex flex-col gap-3"
+                  className="sp-service group"
                 >
-                  {/* Top row */}
-                  <div className="flex items-start gap-3">
-                    <motion.span
-                      whileHover={reduceMotion ? undefined : { rotate: -6, scale: 1.06 }}
-                      className="flex size-11 items-center justify-center rounded-2xl bg-white text-ink shrink-0"
-                    >
-                      <Briefcase className="size-5" />
-                    </motion.span>
-                    <div className="min-w-0 flex-1">
-                      <h3 className="font-semibold text-[15px] tracking-tight text-ink leading-snug line-clamp-1">
-                        {service.name}
-                      </h3>
-                      <p className="text-xs text-ink/50 mt-0.5 flex items-center gap-1.5 flex-wrap">
-                        <span className="inline-flex items-center gap-1 tabular-nums">
-                          <Clock className="size-3" /> {formatDuration(service.duration)}
-                        </span>
-                        {service.price != null && (
-                          <span className="font-bold text-ink tabular-nums">{inr(service.price)}</span>
-                        )}
-                      </p>
-                    </div>
-                    <span className="rounded-full bg-ink px-2.5 py-1 text-[10px] font-semibold text-white shrink-0">
+                  <div className="sp-service-description">
+                    <h3>{service.name}</h3>
+                    <p className="flex flex-wrap items-center gap-2">
+                      <Clock size={13} /> {formatDuration(service.duration)} ·{" "}
                       {ASSIGNMENT_LABELS[mode] ?? mode}
-                    </span>
-                  </div>
-
-                  {service.description && (
-                    <p className="text-[13px] text-ink/55 leading-relaxed line-clamp-2">
-                      {service.description}
                     </p>
-                  )}
-
-                  {/* Fulfillers */}
-                  {(service.staff?.length ?? 0) > 0 || (service.resourceLinks?.length ?? 0) > 0 ? (
-                    <div className="flex items-center flex-wrap">
+                    {service.description && <p className="line-clamp-2">{service.description}</p>}
+                  </div>
+                  <div className="sp-service-team">
+                    <div className="flex items-center">
                       {(service.staff ?? []).slice(0, 4).map((s) => (
-                        <span
-                          key={s.id}
-                          title={s.name}
-                          className="-ml-1.5 first:ml-0 flex size-7 items-center justify-center rounded-full bg-ink text-white text-[11px] font-bold ring-2 ring-paper"
-                        >
-                          {s.name.charAt(0).toUpperCase()}
+                        <span className="sp-initial" key={s.id} title={s.name}>
+                          {s.name.slice(0, 1).toUpperCase()}
                         </span>
                       ))}
-                      {(service.resourceLinks ?? []).slice(0, 3).map((l) => (
-                        <span
-                          key={l.resource.id}
-                          className="text-[11px] font-medium px-2.5 py-1 rounded-full bg-white text-ink/65"
-                        >
+                      {(service.resourceLinks ?? []).slice(0, 2).map((l) => (
+                        <span key={l.resource.id} className="truncate ml-1 text-xs">
                           {l.resource.name}
                         </span>
                       ))}
-                      {bookings > 0 && (
-                        <span className="ml-auto text-[11px] font-semibold text-brand tabular-nums">
-                          {bookings} booking{bookings === 1 ? "" : "s"}
-                        </span>
-                      )}
                     </div>
-                  ) : (
-                    bookings > 0 ? (
-                      <p className="text-[11px] font-semibold text-brand tabular-nums">
-                        {bookings} booking{bookings === 1 ? "" : "s"}
-                      </p>
-                    ) : (
-                      <p className="text-[11px] text-ink/40">
-                        No providers linked yet{service.requiresPartySize ? " · asks party size" : ""}
-                      </p>
-                    )
-                  )}
-
-                  {/* Actions */}
-                  <div className="flex gap-1.5 mt-auto pt-1">
+                    <p>
+                      {bookings} booking{bookings === 1 ? "" : "s"}
+                    </p>
+                  </div>
+                  <strong className="tabular-nums">
+                    {service.price != null ? inr(service.price) : "—"}
+                  </strong>
+                  <div className="flex items-center gap-2 justify-end">
                     <button
-                      onClick={() => { setSelectedService(service); setDrawerOpen(true); }}
-                      className="flex-1 h-9 inline-flex items-center justify-center gap-1.5 rounded-full bg-white text-[13px] font-medium text-ink hover:bg-ink hover:text-white transition-colors"
+                      className="sp-btn"
+                      aria-label={`Book ${service.name}`}
+                      onClick={() => setBookingService(service.id)}
                     >
-                      <Pencil className="size-3.5" /> Edit
+                      <CalendarPlus size={15} /> Book
                     </button>
                     <button
-                      onClick={() => handleDelete(service.id, service.name)}
-                      aria-label={`Delete ${service.name}`}
-                      className={cn(
-                        "h-9 w-9 inline-flex items-center justify-center rounded-full transition-colors",
-                        "bg-white text-ink/55 hover:bg-red-600 hover:text-white",
-                        "opacity-0 group-hover:opacity-100 focus-visible:opacity-100",
-                      )}
+                      className="sp-icon"
+                      title="Edit"
+                      aria-label={`Edit ${service.name}`}
+                      onClick={() => {
+                        setSelectedService(service);
+                        setDrawerOpen(true);
+                      }}
                     >
-                      <Trash2 className="size-3.5" />
+                      <Pencil size={16} />
+                    </button>
+                    <button
+                      className="sp-icon hover:text-red-700"
+                      title="Delete"
+                      aria-label={`Delete ${service.name}`}
+                      onClick={() => handleDelete(service.id, service.name)}
+                    >
+                      <Trash2 size={16} />
                     </button>
                   </div>
                 </motion.article>
@@ -342,6 +308,20 @@ export default function ServicesPage() {
         </motion.div>
       )}
 
+      {bookingService && (
+        <NewBookingDialog
+          open
+          defaultServiceId={bookingService}
+          onOpenChange={(v) => {
+            if (!v) setBookingService("");
+          }}
+          onCreated={() => {
+            fetchServices()
+              .then(setServices)
+              .catch(() => toast.error("Could not refresh services"));
+          }}
+        />
+      )}
       <ServiceDrawer
         open={drawerOpen}
         onOpenChange={setDrawerOpen}

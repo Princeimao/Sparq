@@ -165,22 +165,14 @@ export default function FlowsPage() {
   const locked = !gateLoading && gate.connected && !gate.eligible;
 
   return (
-    <div className="relative p-6 max-w-7xl mx-auto space-y-5">
-      {!reduceMotion && (
-        <motion.div
-          aria-hidden
-          className="pointer-events-none absolute -top-24 right-0 size-72 rounded-full bg-brand/10 blur-[110px]"
-          animate={{ x: [0, -20, 0], y: [0, 20, 0] }}
-          transition={{ duration: 14, repeat: Infinity, ease: "easeInOut" }}
-        />
-      )}
+    <div className="sp-directory relative p-6 max-w-7xl mx-auto space-y-5">
 
       {/* Header */}
       <motion.div
         initial={reduceMotion ? false : { opacity: 0, y: 16 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.45, ease: EASE }}
-        className="relative flex flex-col sm:flex-row sm:items-end gap-4"
+        className="sp-directory-heading"
       >
         <div>
           <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-brand">
@@ -190,11 +182,10 @@ export default function FlowsPage() {
             WhatsApp Flows
           </h1>
           <p className="text-[15px] text-ink/55 mt-2 max-w-lg leading-relaxed">
-            One form customers fill inside WhatsApp — no more one-by-one
-            questions.
+            Collect customer details with forms inside WhatsApp.
           </p>
         </div>
-        <div className="flex items-center gap-2 sm:ml-auto">
+        <div className="sp-directory-actions">
           <div className="relative">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-3.5 text-ink/40" />
             <Input
@@ -257,7 +248,7 @@ export default function FlowsPage() {
           initial={reduceMotion ? false : { opacity: 0, y: 16 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.45, ease: EASE }}
-          className="relative flex flex-col items-center justify-center gap-4 py-20 rounded-[1.6rem] bg-ink/[0.035] text-center"
+          className="relative flex flex-col items-center justify-center gap-4 py-20 sp-empty text-center"
         >
           <motion.span
             initial={reduceMotion ? false : { scale: 0.7 }}
@@ -343,7 +334,7 @@ export default function FlowsPage() {
                           variant="ghost"
                           size="icon-xs"
                           className={cn(
-                            "opacity-0 group-hover:opacity-100 transition-opacity rounded-full",
+                            "opacity-70 group-hover:opacity-100 transition-opacity rounded-full",
                             flow.status === "PUBLISHED"
                               ? "text-white/70 hover:text-white hover:bg-white/10"
                               : "",

@@ -1,9 +1,5 @@
 import { Intent } from "../types/intent";
-import {
-  BusinessModule,
-  MenuEntry,
-  WorkflowHandler,
-} from "../types/handler";
+import { BusinessModule, MenuEntry, WorkflowHandler } from "../types/handler";
 
 /**
  * Single source of truth for intent routing.
@@ -31,7 +27,7 @@ export class WorkflowRegistry {
         handler.menu.buttonId.toUpperCase(),
         handler.intents[0] as Intent,
       );
-      if (!this.menus.some((m) => m.module === handler.menu?.module)) {
+      if (!this.menus.some((m) => m.buttonId === handler.menu?.buttonId)) {
         this.menus.push(handler.menu);
       }
     }
@@ -64,7 +60,7 @@ export class WorkflowRegistry {
     return this.buttons.get(buttonId.toUpperCase());
   }
 
-  /** Menu entries in registration order, one per module. */
+  /** Menu entries in registration order, one per button. */
   menuEntries(): MenuEntry[] {
     return [...this.menus];
   }

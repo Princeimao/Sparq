@@ -1,6 +1,7 @@
 export interface WorkflowData {
   productIds?: string[];
   selectedProductId?: string;
+  quotedPrice?: number;
   serviceIds?: string[];
   selectedServiceId?: string;
   quantity?: number;

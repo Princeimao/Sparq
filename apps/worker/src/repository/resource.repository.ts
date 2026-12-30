@@ -38,7 +38,7 @@ export class ResourceRepository extends BaseRepository {
     return this.prisma.timeOff.findMany({
       where: {
         userId,
-        OR: [{ staffId: { in: ownerIds } }, { resourceId: { in: ownerIds } }],
+        OR: [{staffId:null,resourceId:null},{ staffId: { in: ownerIds } }, { resourceId: { in: ownerIds } }],
         startDate: { lt: windowEnd },
         endDate: { gt: windowStart },
       },

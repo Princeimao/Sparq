@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { toast } from "sonner";
 import {
@@ -50,26 +50,6 @@ export default function CustomersPage() {
     return () => clearTimeout(t);
   }, [search]);
 
-  const load = useCallback(
-    async (page: number, limit: number, q: string) => {
-      setLoading(true);
-      try {
-        const res = await listCustomers({
-          page,
-          limit,
-          search: q || undefined,
-        });
-        setCustomers(res.customers);
-        setPagination(res.pagination);
-      } catch {
-        toast.error("Failed to load customers");
-      } finally {
-        setLoading(false);
-      }
-    },
-    [],
-  );
-
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -93,7 +73,6 @@ export default function CustomersPage() {
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pagination.page, pagination.limit, debouncedSearch]);
 
   const changePage = (page: number) => {
@@ -122,22 +101,14 @@ export default function CustomersPage() {
   };
 
   return (
-    <div className="relative p-6 max-w-7xl mx-auto space-y-5">
-      {!reduceMotion && (
-        <motion.div
-          aria-hidden
-          className="pointer-events-none absolute -top-24 right-0 size-72 rounded-full bg-brand/10 blur-[110px]"
-          animate={{ x: [0, -20, 0], y: [0, 20, 0] }}
-          transition={{ duration: 14, repeat: Infinity, ease: "easeInOut" }}
-        />
-      )}
+    <div className="sp-directory relative p-6 max-w-7xl mx-auto space-y-5">
 
       {/* Header */}
       <motion.div
         initial={reduceMotion ? false : { opacity: 0, y: 16 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.45, ease: EASE }}
-        className="relative flex flex-col sm:flex-row sm:items-end gap-4"
+        className="sp-directory-heading"
       >
         <div>
           <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-brand">
@@ -147,10 +118,10 @@ export default function CustomersPage() {
             Customers
           </h1>
           <p className="text-[15px] text-ink/55 mt-1.5">
-            Orders, bookings and chats — one profile each.
+            Open a customer’s profile to view bookings, purchases and conversations.
           </p>
         </div>
-        <div className="flex items-center gap-2 sm:ml-auto">
+        <div className="sp-directory-actions">
           <div className="relative">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-3.5 text-ink/40" />
             <input
@@ -164,7 +135,7 @@ export default function CustomersPage() {
           <motion.button
             whileTap={{ scale: 0.96 }}
             onClick={() => setWizardOpen(true)}
-            className="h-10 inline-flex items-center gap-1.5 rounded-full bg-ink px-4 text-[13px] font-medium text-white hover:bg-brand transition-colors self-start sm:self-auto"
+            className="sp-btn self-start sm:self-auto"
           >
             <Plus className="size-4" /> Add customer
           </motion.button>
@@ -189,7 +160,7 @@ export default function CustomersPage() {
           <motion.div
             initial={reduceMotion ? false : { opacity: 0, y: 16 }}
             animate={{ opacity: 1, y: 0 }}
-            className="flex flex-col items-center justify-center py-20 text-center rounded-[1.6rem] bg-ink/[0.035]"
+            className="flex flex-col items-center justify-center py-20 text-center sp-empty"
           >
             <span className="flex size-14 items-center justify-center rounded-[1.2rem] bg-ink text-white">
               <Users className="size-7" />
@@ -213,7 +184,7 @@ export default function CustomersPage() {
             )}
           </motion.div>
         ) : (
-          <motion.div layout className="space-y-2">
+          <motion.div layout className="sp-customer-list">
             <AnimatePresence mode="popLayout" initial={false}>
               {customers.map((customer, i) => {
                 const orders = customer._count?.orders ?? 0;
@@ -232,10 +203,10 @@ export default function CustomersPage() {
                     role="link"
                     tabIndex={0}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter") router.push(`/customers/${customer.id}`);
+                      if (e.key === "Enter" && e.target === e.currentTarget) router.push(`/customers/${customer.id}`);
                     }}
                   >
-                    <span className="size-10 rounded-full bg-ink text-white flex items-center justify-center text-sm font-bold shrink-0">
+                    <span className="sp-initial size-10 rounded-full bg-ink text-white flex items-center justify-center text-sm font-bold shrink-0">
                       {(customer.name ?? customer.phone)?.charAt(0).toUpperCase()}
                     </span>
                     <span className="min-w-0 flex-1">
@@ -264,7 +235,7 @@ export default function CustomersPage() {
                     <span className="hidden sm:block text-[11px] text-ink/40 tabular-nums shrink-0">
                       {new Date(customer.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}
                     </span>
-                    <span className="flex items-center gap-1 shrink-0 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                    <span className="flex items-center gap-1 shrink-0 opacity-70 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                       <button
                         aria-label={`Edit ${label}`}
                         onClick={(e) => {

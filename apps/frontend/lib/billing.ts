@@ -188,3 +188,8 @@ export function formatINR(paise: number): string {
     maximumFractionDigits: 0,
   }).format(paise / 100);
 }
+
+export async function getUsage(){
+  const result=await api.get<ApiEnvelope<{messages:number;catalog:number;start:string}>>("/billing/usage");
+  return result.data.data;
+}

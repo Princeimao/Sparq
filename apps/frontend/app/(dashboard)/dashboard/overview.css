@@ -1,0 +1,425 @@
+.sp-home {
+  padding: 0 clamp(20px, 3vw, 50px) 45px;
+}
+.welcome {
+  position: relative;
+  isolation: isolate;
+  padding: 37px 0 28px;
+}
+.welcome::before {
+  content: "";
+  position: absolute;
+  inset: 10px 0 0 auto;
+  width: 56%;
+  background: var(--landscape) bottom right/contain no-repeat;
+  mix-blend-mode: multiply;
+  z-index: -1;
+  mask-image: linear-gradient(to right, transparent, #000 23%);
+}
+.welcome .sp-label {
+  color: var(--brand);
+  font-size: 11px;
+}
+.welcome h1 {
+  margin: 14px 0 17px;
+  font-size: clamp(39px, 4.2vw, 70px);
+  overflow-wrap: anywhere;
+  max-width: 65%;
+  line-height: 1.03;
+}
+.welcome h1 em {
+  font-weight: 400;
+}
+.welcome-actions,
+.section-title,
+.section-title > a,
+.section-title > button,
+.numbers a > span,
+.numbers a > div,
+.numbers small,
+.month-nav,
+.agenda-heading,
+.agenda-row,
+.agenda-new,
+.ledger-line,
+.order-mix {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.welcome-actions .sp-icon {
+  border: 1px solid var(--line);
+  width: 43px;
+  height: 43px;
+  background: #fffdfa;
+}
+.sp-card {
+  background: #fffefa;
+  border: 1px solid var(--line);
+  border-radius: 19px;
+  box-shadow: 0 2px 3px #42240903;
+  min-width: 0;
+  padding: 24px;
+}
+.numbers {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  padding: 21px 0;
+  position: relative;
+}
+.numbers a {
+  padding: 1px clamp(16px, 2.2vw, 38px);
+  min-width: 0;
+}
+.numbers a + a {
+  border-left: 1px solid var(--line);
+}
+.numbers a > span {
+  font-size: 13px;
+  color: #635e56;
+  font-weight: 500;
+  margin-bottom: 10px;
+}
+.numbers svg {
+  color: var(--brand);
+  transition: transform 0.34s cubic-bezier(0.2, 1.9, 0.45, 1);
+}
+.numbers a:hover svg {
+  transform: translateY(-2px) rotate(-10deg);
+}
+.numbers b,
+.revenue-total {
+  font-size: clamp(24px, 2.25vw, 35px);
+  font-weight: 550;
+  line-height: 1.16;
+  letter-spacing: -0.05em;
+  overflow-wrap: anywhere;
+}
+.numbers a > div {
+  flex-wrap: wrap;
+}
+.numbers small {
+  color: #386548;
+  background: #e9f1e6;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 6px;
+  border-radius: 6px;
+  gap: 4px;
+}
+.numbers small svg {
+  color: inherit;
+}
+.numbers .loss {
+  color: #9c3e1b;
+  background: #f9e5d8;
+}
+.sp-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(340px, 1fr);
+  align-items: start;
+  gap: 19px;
+  margin-top: 19px;
+}
+.section-title,
+.agenda-heading {
+  justify-content: space-between;
+}
+.section-title h2,
+.sp-card h2 {
+  font: 500 28px/1.15 var(--serif);
+  letter-spacing: -0.035em;
+}
+.section-title > a,
+.section-title > button {
+  font-size: 12px;
+  color: var(--brand);
+  font-weight: 600;
+  gap: 5px;
+}
+.sp-segment {
+  display: flex;
+  padding: 3px;
+  background: #f2f0ea;
+  border-radius: 10px;
+}
+.sp-segment button,
+.agenda-days button {
+  position: relative;
+  isolation: isolate;
+  color: var(--quiet);
+  font-size: 12px;
+  font-weight: 550;
+  padding: 7px 12px;
+}
+.sp-segment button[aria-pressed="true"] {
+  color: var(--ink);
+}
+.sp-segment i,
+.agenda-days i {
+  position: absolute;
+  inset: 0;
+  background: white;
+  border-radius: 8px;
+  z-index: -1;
+  box-shadow: 0 1px 4px #462e1115;
+}
+.revenue-total {
+  margin: 20px 0 13px;
+  font-size: 35px;
+}
+.revenue-total span {
+  color: var(--quiet);
+  letter-spacing: normal;
+  font-size: 13px;
+  font-weight: 450;
+  margin-left: 6px;
+}
+.plot {
+  height: 232px;
+  margin-left: -10px;
+}
+.agenda {
+  overflow: hidden;
+  grid-column: 2;
+  grid-row: 1 / span 2;
+}
+.month-nav {
+  gap: 3px;
+  margin: 13px -7px 6px 0;
+}
+.month-nav > button:first-child {
+  margin-right: auto;
+  font-size: 14px;
+  font-weight: 600;
+}
+.agenda-days {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 3px;
+  user-select: none;
+}
+.agenda-days button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  padding: 8px 0 14px;
+  border-radius: 12px;
+  touch-action: pan-y;
+}
+.agenda-days button:hover {
+  background: #efece6;
+}
+.agenda-days i {
+  background: var(--brand);
+  border-radius: 12px;
+}
+.agenda-days b {
+  font-size: 16px;
+  color: var(--ink);
+  font-weight: 600;
+}
+.agenda-days em {
+  position: absolute;
+  bottom: 7px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--brand);
+}
+.agenda-days [aria-pressed="true"],
+.agenda-days [aria-pressed="true"] b {
+  color: white;
+}
+.agenda-days [aria-pressed="true"] em {
+  background: white;
+}
+.agenda-heading {
+  font-weight: 650;
+  margin: 22px 0 4px;
+}
+.agenda-heading span,
+.ledger-line small,
+.agenda-items p,
+.sp-ledger p,
+.person-name small {
+  display: block;
+  color: var(--quiet);
+  font-weight: 400;
+  font-size: 12px;
+}
+.agenda-items {
+  max-height: 392px;
+  overflow: auto;
+  min-height: 122px;
+}
+.agenda-empty {
+  display: grid;
+  gap: 10px;
+  justify-items: center;
+  padding: 29px 0;
+  font-size: 13px;
+  color: var(--quiet);
+}
+.agenda-row {
+  width: 100%;
+  padding: 14px 4px 14px 0;
+  text-align: left;
+  gap: 11px;
+}
+.agenda-row + .agenda-row,
+.ledger-line + .ledger-line {
+  border-top: 1px solid var(--line);
+}
+.agenda-row time {
+  font-size: 12px;
+  font-weight: 500;
+  width: 65px;
+  flex: none;
+}
+.agenda-row:nth-child(3n + 2) .sp-avatar {
+  background: #f7dfd0;
+  color: #903f24;
+}
+.agenda-row:nth-child(3n) .sp-avatar {
+  background: #e1e4ee;
+  color: #4b5678;
+}
+.person-name,
+.ledger-line span {
+  font-weight: 600;
+  font-size: 14px;
+  min-width: 0;
+  flex: 1;
+}
+.person-name,
+.person-name small,
+.ledger-line span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.status-mark {
+  width: 8px;
+  height: 8px;
+  background: #769374;
+  border-radius: 100%;
+}
+.status-mark[data-state="PENDING"] {
+  background: transparent;
+  border: 2px solid #c47826;
+}
+.agenda-new {
+  margin-top: 12px;
+  justify-content: center;
+  background: #f6f3ed;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 550;
+  width: 100%;
+  min-height: 42px;
+}
+.agenda-new:hover {
+  background: #efe5db;
+}
+.sp-ledger .section-title {
+  margin-bottom: 16px;
+}
+.ledger-line {
+  padding: 12px 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.ledger-line > small,
+.order-mix span {
+  padding: 3px 9px;
+  border-radius: 5px;
+  background: #f5f1ea;
+  font-size: 11px;
+  text-transform: capitalize;
+}
+.order-mix {
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+@media (max-width: 1120px) {
+  .sp-grid {
+    grid-template-columns: minmax(0, 1.35fr) minmax(298px, 1fr);
+    gap: 14px;
+  }
+  .sp-card:not(.numbers) {
+    padding: 18px;
+  }
+  .agenda-row {
+    gap: 7px;
+  }
+  .section-title h2 {
+    font-size: 24px;
+  }
+}
+@media (max-width: 760px) {
+  .sp-grid {
+    display: flex;
+    flex-direction: column;
+  }
+  .sp-card {
+    width: 100%;
+  }
+  .agenda {
+    order: -1;
+  }
+  .numbers {
+    grid-template-columns: 1fr 1fr;
+    row-gap: 21px;
+  }
+  .numbers a:nth-child(3) {
+    border: none;
+  }
+  .numbers a > span {
+    font-size: 12px;
+  }
+  .welcome {
+    padding: 25px 0 18px;
+  }
+  .welcome h1 {
+    max-width: 100%;
+    font-size: 38px;
+    margin-bottom: 27px;
+  }
+  .welcome::before {
+    background-size: 100% auto;
+    width: 61%;
+    bottom: 1px;
+  }
+  .welcome-actions .sp-icon {
+    display: none;
+  }
+  .welcome .sp-label {
+    font-size: 10px;
+  }
+  .welcome .sp-btn {
+    font-size: 12px;
+    padding: 0 12px;
+  }
+  .plot {
+    height: 190px;
+  }
+  .sp-home {
+    padding-inline: 14px;
+  }
+  .sp-segment button {
+    font-size: 11px;
+    padding: 9px;
+  }
+  .agenda-row {
+    min-height: 64px;
+  }
+  .section-title > a {
+    min-height: 38px;
+  }
+}
+.welcome {
+  background: var(--paper);
+}

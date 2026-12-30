@@ -5,6 +5,7 @@ import { IntegrationType } from "@sparq/database";
 import { decrypt } from "../lib/encryption";
 
 export interface CreatePaymentLinkParams {
+  idempotencyKey: string;
   amount: number;
   currency: string;
   productName: string;
@@ -37,13 +38,9 @@ export class StripePaymentProvider extends BasePaymentProvider {
   constructor(credentials: any) {
     super(credentials);
 
-    // Retrieve apiKey from credentials, fallback to global environment variable
-    const apiKey =
-      credentials?.apiKey || credentials?.secretKey || env.STRIPE_SECRET_KEY;
+    const apiKey = credentials?.apiKey || credentials?.secretKey;
     if (!apiKey) {
-      throw new Error(
-        "Stripe API key is not configured.",
-      );
+      throw new Error("Stripe API key is not configured.");
     }
 
     this.stripe = new Stripe(apiKey, {
@@ -54,32 +51,37 @@ export class StripePaymentProvider extends BasePaymentProvider {
   async createPaymentLink(
     params: CreatePaymentLinkParams,
   ): Promise<PaymentLinkResponse> {
-    const session = await this.stripe.checkout.sessions.create({
-      payment_method_types: ["card"],
-      line_items: [
-        {
-          price_data: {
-            currency: params.currency.toLowerCase(),
-            product_data: {
-              name: params.productName,
+    const session = await this.stripe.checkout.sessions.create(
+      {
+        payment_method_types: ["card"],
+        line_items: [
+          {
+            price_data: {
+              currency: params.currency.toLowerCase(),
+              product_data: {
+                name: params.productName,
+              },
+              unit_amount: params.amount,
             },
-            unit_amount: params.amount,
+            quantity: 1,
           },
-          quantity: 1,
+        ],
+        mode: "payment",
+        metadata: {
+          customerPhone: params.customerPhone,
+          orderId: params.idempotencyKey,
         },
-      ],
-      mode: "payment",
-      metadata: {
-        customerPhone: params.customerPhone,
+        success_url:
+          params.successUrl ||
+          `${env.FRONTEND_URL}/payment/success?session_id={CHECKOUT_SESSION_ID}`,
+        cancel_url: params.cancelUrl || `${env.FRONTEND_URL}/payment/cancel`,
       },
-      success_url:
-        params.successUrl ||
-        `${env.FRONTEND_URL}/payment/success?session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: params.cancelUrl || `${env.FRONTEND_URL}/payment/cancel`,
-    });
+      { idempotencyKey: params.idempotencyKey },
+    );
 
+    if (!session.url) throw new Error("Missing checkout URL");
     return {
-      url: session.url!,
+      url: session.url,
       sessionId: session.id,
     };
   }
@@ -106,17 +108,7 @@ export class RazorpayPaymentProvider extends BasePaymentProvider {
   async createPaymentLink(
     params: CreatePaymentLinkParams,
   ): Promise<PaymentLinkResponse> {
-    console.log("Generating Razorpay payment link for params:", params);
-    // In real implementation: call Razorpay SDK
-    // const rzp = new Razorpay({ key_id: this.credentials.keyId, key_secret: this.credentials.keySecret });
-    // const link = await rzp.paymentLink.create(...)
-
-    // Stub response
-    const mockSessionId = `rzp_link_${Date.now()}`;
-    return {
-      url: `https://api.razorpay.com/v1/payment_links/${mockSessionId}`,
-      sessionId: mockSessionId,
-    };
+    throw new Error("Razorpay payment links are not implemented");
   }
 
   async verifyWebhook(payload: any, signature: string): Promise<any> {
@@ -126,14 +118,14 @@ export class RazorpayPaymentProvider extends BasePaymentProvider {
 }
 
 export class PaymentIntegrationManager {
-  static async getActiveProvider(userId?: string): Promise<BasePaymentProvider> {
+  static async getActiveProvider(userId: string): Promise<BasePaymentProvider> {
     const integration = await prisma.integration.findFirst({
       where: {
         isActive: true,
         type: {
           in: [IntegrationType.STRIPE, IntegrationType.RAZORPAY],
         },
-        ...(userId ? { userId } : {}),
+        userId,
       },
     });
 

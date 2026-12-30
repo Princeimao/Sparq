@@ -2,6 +2,7 @@ import { Intent } from "./intent";
 import { WorkflowData } from "./workflowData";
 
 export interface ConversationState {
+  revision?: string;
   flowId: string;
   intent: Intent;
   /**

@@ -67,11 +67,13 @@ export async function loadSnapshots(
       endTime: h.endTime,
       isActive: h.isActive,
     })),
-    timeOffs: rawTimeOffs.map((t) => ({
-      ownerId: (t.staffId ?? t.resourceId)!,
-      startDate: t.startDate,
-      endDate: t.endDate,
-    })),
+    timeOffs: rawTimeOffs.flatMap((t) =>
+      (t.staffId || t.resourceId ? [(t.staffId ?? t.resourceId)!] : ownerIds).map((ownerId) => ({
+        ownerId,
+        startDate: t.startDate,
+        endDate: t.endDate,
+      })),
+    ),
     busy,
     timeZone,
   };

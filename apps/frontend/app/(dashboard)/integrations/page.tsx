@@ -1,8 +1,8 @@
 "use client";
 
 import { useState, useCallback, useEffect } from "react";
-import Image from "next/image";
-import { motion, useReducedMotion } from "framer-motion";
+
+import { useReducedMotion } from "framer-motion";
 import { toast } from "sonner";
 import {
   MessageSquare,
@@ -30,7 +30,6 @@ import {
   useInstagramToggle,
   useInstagramDisconnect,
 } from "@/hooks/integration";
-import { cn } from "@/lib/utils";
 
 // ─── Category config ─────────────────────────────────────────────────────────
 
@@ -66,17 +65,10 @@ const CATEGORIES: {
   },
 ];
 
-const EASE = [0.22, 1, 0.36, 1] as const;
-
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
 const Page = () => {
-  const {
-    integrations: connectedIntegrations,
-    isLoading,
-    error,
-    refetch,
-  } = useIntegrations();
+  const { integrations: connectedIntegrations, isLoading, error, refetch } = useIntegrations();
 
   const { connect } = useConnectIntegration();
   const { toggle, togglingId } = useToggleIntegration(refetch);
@@ -91,32 +83,27 @@ const Page = () => {
   // Dialog state: which provider's dialog is open
   const [openDialog, setOpenDialog] = useState<IntegrationProvider | null>(null);
   // Track if reconfiguring an existing connection
-  const [reconigureId, setReconfigureId] = useState<string | null>(null);
+  const [reconfigureId, setReconfigureId] = useState<string | null>(null);
   const [tab, setTab] = useState("all");
   const reduceMotion = useReducedMotion();
 
   // ── Derived state ────────────────────────────────────────────────────────
 
   const getStatus = useCallback(
-    (name: string) =>
-      connectedIntegrations.find(
-        (i) => i.name.toLowerCase() === name.toLowerCase()
-      ),
-    [connectedIntegrations]
+    (name: string) => connectedIntegrations.find((i) => i.name.toLowerCase() === name.toLowerCase()),
+    [connectedIntegrations],
   );
 
   // Payment conflict: is the OTHER payment provider currently active?
   const stripeStatus = getStatus("Stripe");
   const razorpayStatus = getStatus("Razorpay");
   const isPaymentConflict = (provider: string) => {
-    if (provider === "stripe") return !!(razorpayStatus?.isActive);
-    if (provider === "razorpay") return !!(stripeStatus?.isActive);
+    if (provider === "stripe") return !!razorpayStatus?.isActive;
+    if (provider === "razorpay") return !!stripeStatus?.isActive;
     return false;
   };
 
-  const activePaymentCount = [stripeStatus, razorpayStatus].filter(
-    (s) => s?.isActive
-  ).length;
+  const activePaymentCount = [stripeStatus, razorpayStatus].filter((s) => s?.isActive).length;
 
   // ── Handlers ─────────────────────────────────────────────────────────────
 
@@ -138,15 +125,14 @@ const Page = () => {
 
   const handleDialogSubmit = async (
     provider: Exclude<IntegrationProvider, "whatsapp" | "instagram">,
-    data: Record<string, string>
+    data: Record<string, string>,
   ) => {
     await connect(provider, data, refetch);
   };
 
   // ─────────────────────────────────────────────────────────────────────────
 
-  const visibleCategories =
-    tab === "all" ? CATEGORIES : CATEGORIES.filter((c) => c.key === tab);
+  const visibleCategories = tab === "all" ? CATEGORIES : CATEGORIES.filter((c) => c.key === tab);
 
   const activeCount = connectedIntegrations.filter((i) => i.isActive).length;
   let cardIndex = 0;
@@ -182,117 +168,43 @@ const Page = () => {
 
   return (
     <div className="relative p-6 max-w-7xl mx-auto space-y-7">
-      {/* Ambient wash */}
-      {!reduceMotion && (
-        <motion.div
-          aria-hidden
-          className="pointer-events-none absolute -top-24 right-0 size-72 rounded-full bg-brand/10 blur-[110px]"
-          animate={{ x: [0, -20, 0], y: [0, 20, 0] }}
-          transition={{ duration: 14, repeat: Infinity, ease: "easeInOut" }}
-        />
-      )}
-
-      {/* Page Header */}
-      <div className="relative flex flex-col sm:flex-row sm:items-end gap-4">
-        <motion.div
-          initial={reduceMotion ? false : { opacity: 0, y: 16 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.45, ease: EASE }}
-        >
-          <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-brand">
-            Connected apps
+      <header className="sp-directory-heading">
+        <div>
+          <p className="sp-label mb-2">Connected apps</p>
+          <h1>Integrations</h1>
+          <p className="mt-2 text-ink/60">
+            {isLoading
+              ? "Checking connections…"
+              : error
+                ? "Connection status unavailable"
+                : `${connectedIntegrations.length} connected · ${activeCount} active`}
           </p>
-          <h1 className="text-4xl font-semibold tracking-[-0.03em] text-ink mt-1">
-            Integrations
-          </h1>
-          <p className="text-[15px] text-ink/55 mt-2 max-w-lg leading-relaxed">
-            Plug in payments, calendars and storefronts — and switch them on
-            or off anytime.
-          </p>
-        </motion.div>
-        <div className="flex items-center gap-2 sm:ml-auto">
-          <SlidePills
-            id="integrations-tabs"
-            size="sm"
-            value={tab}
-            onChange={setTab}
-            options={[
-              { value: "all", label: "All", icon: <LayoutGrid size={13} /> },
-              ...CATEGORIES.map((c) => ({ value: c.key, label: c.label, icon: c.icon })),
-            ]}
-          />
-          <button
-            onClick={refetch}
-            disabled={isLoading}
-            aria-label="Refresh integrations"
-            className="rounded-full size-9 shrink-0 flex items-center justify-center bg-ink/[0.05] text-ink/60 hover:text-ink hover:bg-ink/10 transition-colors disabled:opacity-50"
-          >
-            <RefreshCw size={14} className={isLoading ? "animate-spin" : ""} />
-          </button>
         </div>
-      </div>
-
-      {/* Connected summary band */}
-      {!isLoading && connectedIntegrations.length > 0 && (
-        <motion.div
-          initial={reduceMotion ? false : { opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.4, ease: EASE }}
-          className="relative px-5 py-4 rounded-[1.4rem] bg-ink text-white flex flex-wrap items-center gap-3"
+        <button
+          className="sp-btn"
+          aria-label="Refresh integrations"
+          disabled={isLoading}
+          onClick={refetch}
         >
-          <div className="flex -space-x-2">
-            {connectedIntegrations.slice(0, 5).map((i) => (
-              <span
-                key={i.id}
-                title={i.name}
-                className="size-9 rounded-full bg-white flex items-center justify-center overflow-hidden ring-2 ring-ink"
-              >
-                <Image
-                  src={integrations.find((d) => d.name.toLowerCase() === i.name.toLowerCase())?.icon ?? "/whatsapp.png"}
-                  alt={i.name}
-                  width={22}
-                  height={22}
-                  className="object-contain"
-                />
-              </span>
-            ))}
-          </div>
-          <p className="text-sm text-white/70">
-            <span className="font-semibold text-white tabular-nums">
-              {connectedIntegrations.length}
-            </span>{" "}
-            connected ·{" "}
-            <span className="font-semibold text-white tabular-nums">
-              {activeCount}
-            </span>{" "}
-            on
-          </p>
-          <div className="flex items-center gap-1.5 ml-auto flex-wrap">
-            {connectedIntegrations.map((i) => (
-              <span
-                key={i.id}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/10 text-xs text-white/80"
-              >
-                <span
-                  className={cn(
-                    "size-1.5 rounded-full",
-                    i.isActive ? "bg-brand" : "bg-white/30",
-                  )}
-                />
-                {i.name}
-              </span>
-            ))}
-          </div>
-        </motion.div>
-      )}
-
+          <RefreshCw size={15} className={isLoading ? "animate-spin" : ""} /> Refresh
+        </button>
+      </header>
+      <SlidePills
+        id="integrations-tabs"
+        size="sm"
+        value={tab}
+        onChange={setTab}
+        options={[
+          { value: "all", label: "All", icon: <LayoutGrid size={13} /> },
+          ...CATEGORIES.map((c) => ({ value: c.key, label: c.label, icon: c.icon })),
+        ]}
+      />
       {/* Payment conflict banner */}
       {activePaymentCount > 1 && (
         <div className="relative flex items-center gap-3 px-5 py-3.5 rounded-[1.4rem] bg-amber-500/10 text-sm text-amber-700">
           <AlertTriangle size={16} className="shrink-0" />
           <span>
-            Two payment gateways are on. Only one can take payments at a time —
-            switch one off.
+            Two payment gateways are on. Only one can take payments at a time — switch one off.
           </span>
         </div>
       )}
@@ -302,10 +214,7 @@ const Page = () => {
         <div className="relative flex items-center gap-3 px-5 py-3.5 rounded-[1.4rem] bg-red-500/10 text-sm text-red-700">
           <AlertTriangle size={16} className="shrink-0" />
           <span>{error}</span>
-          <button
-            onClick={refetch}
-            className="ml-auto underline underline-offset-2 text-xs font-medium"
-          >
+          <button onClick={refetch} className="ml-auto underline underline-offset-2 text-xs font-medium">
             Retry
           </button>
         </div>
@@ -321,27 +230,19 @@ const Page = () => {
       )}
 
       {/* Integration sections */}
-      {!isLoading && (
-        <div key={tab} className="relative space-y-8">
+      {!isLoading && !error && (
+        <div key={tab} className="relative">
           {visibleCategories.map((cat) => {
-            const catIntegrations = integrations.filter(
-              (i) => i.category === cat.key
-            );
+            const catIntegrations = integrations.filter((i) => i.category === cat.key);
             if (catIntegrations.length === 0) return null;
 
             return (
-              <section key={cat.key}>
-                <div className="flex items-baseline gap-2.5 mb-3.5 px-1">
-                  <span className="text-brand">{cat.icon}</span>
-                  <span className="text-[11px] font-semibold uppercase tracking-[0.16em] text-ink/60">
-                    {cat.label}
-                  </span>
-                  <span className="text-xs text-ink/40 hidden sm:inline">
-                    {cat.description}
-                  </span>
+              <section key={cat.key} className="sp-connections">
+                <div>
+                  <h2>{cat.label}</h2>
+                  <p>{cat.description}</p>
                 </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                <div>
                   {catIntegrations.map((integration) => {
                     const status = getStatus(integration.name);
                     const isConnected = !!status;
@@ -350,8 +251,7 @@ const Page = () => {
                     const isInstagram = integration.provider === "instagram";
                     const isOAuth = isWhatsapp || isInstagram;
                     const conflict =
-                      integration.category === "payment" &&
-                      isPaymentConflict(integration.provider);
+                      integration.category === "payment" && isPaymentConflict(integration.provider);
                     const busy = isWhatsapp
                       ? togglingWhatsApp
                       : isInstagram
@@ -408,7 +308,7 @@ const Page = () => {
         <IntegrationDialog
           provider={openDialog}
           isOpen={!!openDialog}
-          isReconnecting={!!reconigureId}
+          isReconnecting={!!reconfigureId}
           onClose={() => {
             setOpenDialog(null);
             setReconfigureId(null);
@@ -416,7 +316,7 @@ const Page = () => {
           onSubmit={(data) =>
             handleDialogSubmit(
               openDialog as Exclude<IntegrationProvider, "whatsapp" | "instagram">,
-              data
+              data,
             )
           }
         />

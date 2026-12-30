@@ -4,21 +4,17 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { useAppSelector } from "@/lib/store";
+import { WorkspaceClock } from "@/components/WorkspaceClock";
 import AppSidebar from "@/components/AppSidebar";
 import FacebookSDK from "@/components/FacebookSDK";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ConfirmProvider } from "@/components/ui/confirm";
 import { getOnboarding } from "@/lib/onboarding";
 
-export default function DashboardLayout({
-  children,
-}: {
-  children: React.ReactNode;
-}) {
+export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
-  const { isAuthenticated, isInitialized } = useAppSelector(
-    (state) => state.auth,
-  );
+  const { isAuthenticated, isInitialized } = useAppSelector((state) => state.auth);
+  const [zone, setZone] = useState<string>();
   const [allowed, setAllowed] = useState(false);
 
   useEffect(() => {
@@ -36,6 +32,7 @@ export default function DashboardLayout({
         if (profile.onboardingStatus !== "COMPLETED") {
           router.replace("/onboarding");
         } else {
+          setZone(profile.timezone || undefined);
           setAllowed(true);
         }
       })
@@ -61,14 +58,16 @@ export default function DashboardLayout({
   return (
     <TooltipProvider>
       <ConfirmProvider>
-        <AppSidebar>
-          <div className="w-full h-full">
-            <div className="p-4">
-              <FacebookSDK />
-              {children}
+        <WorkspaceClock zone={zone} key={zone}>
+          <AppSidebar>
+            <div className="w-full h-full">
+              <div className="sp-surface">
+                <FacebookSDK />
+                {children}
+              </div>
             </div>
-          </div>
-        </AppSidebar>
+          </AppSidebar>
+        </WorkspaceClock>
       </ConfirmProvider>
     </TooltipProvider>
   );
