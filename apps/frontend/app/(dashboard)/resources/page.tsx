@@ -6,6 +6,8 @@ import { motion, useReducedMotion } from "framer-motion";
 import { toast } from "sonner";
 import {
   Armchair,
+  CalendarOff,
+  Search,
   BedDouble,
   Boxes,
   Pencil,
@@ -44,6 +46,7 @@ export default function ResourcesPage() {
   const reduceMotion = useReducedMotion();
   const router = useRouter();
   const confirmAction = useConfirm();
+  const [query, setQuery] = useState("");
   const [tab, setTab] = useState("people");
   const [staff, setStaff] = useState<StaffMember[]>([]);
   const [resources, setResources] = useState<SpaceResource[]>([]);
@@ -133,16 +136,17 @@ export default function ResourcesPage() {
     }
   };
 
+  const matches = (fields: (string | null | undefined)[]) =>
+    fields.join(" ").toLowerCase().includes(query.trim().toLowerCase());
+  const people = staff.filter((s) =>
+    matches([s.name, s.role, s.specialty, ...(s.services?.map((item) => item.name) ?? [])]),
+  );
+  const spaces = resources.filter((r) =>
+    matches([r.name, r.kind, ...(r.serviceLinks?.map((link) => link.service.name) ?? [])]),
+  );
+  const emptySearch = query.trim() && !(tab === "people" ? people : spaces).length;
   return (
     <div className="relative p-6 max-w-7xl mx-auto space-y-5">
-      {!reduceMotion && (
-        <motion.div
-          aria-hidden
-          className="pointer-events-none absolute -top-24 right-0 size-72 rounded-full bg-brand/10 blur-[110px]"
-          animate={{ x: [0, -20, 0], y: [0, 20, 0] }}
-          transition={{ duration: 14, repeat: Infinity, ease: "easeInOut" }}
-        />
-      )}
       <motion.div
         initial={reduceMotion ? false : { opacity: 0, y: 16 }}
         animate={{ opacity: 1, y: 0 }}
@@ -151,12 +155,12 @@ export default function ResourcesPage() {
       >
         <div>
           <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-brand">
-            Fulfilment · {staff.length + resources.length} total
+            Directory · {staff.length + resources.length} total
           </p>
-          <h1 className="text-4xl font-semibold tracking-[-0.03em] text-ink mt-1">Resources</h1>
-          <p className="text-[15px] text-ink/55 mt-1.5">
-            The people, tables and rooms your bookings allocate.
-          </p>
+          <h1 className="text-4xl font-semibold tracking-[-0.03em] text-ink mt-1">
+            People &amp; spaces
+          </h1>
+          <p className="text-[15px] text-ink/55 mt-1.5">Manage schedules, services and time off.</p>
         </div>
         <div className="flex gap-2">
           <motion.button
@@ -182,196 +186,268 @@ export default function ResourcesPage() {
         </div>
       </motion.div>
 
-      <div className="relative">
+      <div className="relative flex flex-wrap gap-3 justify-between items-center">
         <SlidePills
           id="resources-tabs"
           size="sm"
           value={tab}
           onChange={setTab}
           options={[
-            { value: "people", label: <>People <span className="tabular-nums opacity-70">{staff.length}</span></>, icon: <Users className="size-3.5" /> },
-            { value: "spaces", label: <>Spaces <span className="tabular-nums opacity-70">{resources.length}</span></>, icon: <Armchair className="size-3.5" /> },
+            {
+              value: "people",
+              label: (
+                <>
+                  People <span className="tabular-nums opacity-70">{staff.length}</span>
+                </>
+              ),
+              icon: <Users className="size-3.5" />,
+            },
+            {
+              value: "spaces",
+              label: (
+                <>
+                  Spaces <span className="tabular-nums opacity-70">{resources.length}</span>
+                </>
+              ),
+              icon: <Armchair className="size-3.5" />,
+            },
           ]}
         />
+        <label className="flex items-center gap-2 rounded-xl bg-white border border-stone-200 px-3 py-2 w-full sm:w-72 focus-within:ring-2 ring-brand/30">
+          <Search size={15} aria-hidden />
+          <input
+            type="search"
+            aria-label="Search directory"
+            className="w-full text-sm outline-none"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search names or services"
+          />
+        </label>
       </div>
 
+      {emptySearch && !loading && (
+        <p role="status" className="text-sm py-5">
+          No matches.{" "}
+          <button className="text-brand" onClick={() => setQuery("")}>
+            Clear search
+          </button>
+        </p>
+      )}
       <div className="relative">
         {tab === "people" && (
           <div className="pt-1">
-          {loading ? (
-            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {Array.from({ length: 3 }).map((_, i) => (
-                <Skeleton key={i} className="h-44 rounded-[1.4rem] bg-ink/[0.06]" />
-              ))}
-            </div>
-          ) : staff.length === 0 ? (
-            <EmptyBlock
-              icon={<Users className="size-8" />}
-              title="No providers yet"
-              blurb="Solo? Skip this — bookings work without any providers. Add stylists, doctors or therapists as you grow."
-              actionLabel="Add provider"
-              onAction={() => {
-                setSelectedStaff(null);
-                setStaffWizardOpen(true);
-              }}
-            />
-          ) : (
-            <motion.div layout className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {staff.map((s, i) => (
-                <motion.article
-                  key={s.id}
-                  layout
-                  initial={reduceMotion ? false : { opacity: 0, y: 16 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ delay: Math.min(i * 0.05, 0.3), duration: 0.35, ease: EASE }}
-                  className="group rounded-[1.4rem] bg-ink/[0.045] hover:bg-ink/[0.065] transition-colors p-4"
-                >
-                  <div className="flex items-start gap-3">
-                    <motion.span
-                      whileHover={reduceMotion ? undefined : { scale: 1.06 }}
-                      className="size-11 rounded-full flex items-center justify-center text-white font-bold shrink-0"
-                      style={{ backgroundColor: s.color ?? "#178a4c" }}
-                    >
-                      {s.name.charAt(0).toUpperCase()}
-                    </motion.span>
-                    <div className="min-w-0 flex-1">
-                      <p className="font-semibold text-sm truncate text-ink">{s.name}</p>
-                      <p className="text-xs text-ink/50 truncate">
-                        {[s.role, s.specialty].filter(Boolean).join(" · ") || "Provider"}
-                      </p>
-                    </div>
-                    <span
-                      className={cn(
-                        "text-[10px] font-semibold px-2.5 py-1 rounded-full shrink-0",
-                        s.isActive ? "bg-brand/15 text-brand-deep" : "bg-ink/10 text-ink/45",
-                      )}
-                    >
-                      {s.isActive ? "Active" : "Off"}
-                    </span>
-                  </div>
-                  {(s.services?.length ?? 0) > 0 && (
-                    <div className="flex flex-wrap gap-1 mt-3">
-                      {s.services!.slice(0, 3).map((svc) => (
-                        <span key={svc.id} className="text-[10px] font-medium px-2 py-1 rounded-full bg-white text-ink/60">
-                          {svc.name}
-                        </span>
-                      ))}
-                      {s.services!.length > 3 && (
-                        <span className="text-[10px] font-medium px-2 py-1 rounded-full bg-white text-ink/60">
-                          +{s.services!.length - 3}
-                        </span>
-                      )}
-                    </div>
-                  )}
-                  <div className="flex gap-1.5 mt-3">
-                    <button
-                      onClick={() => router.push(`/resources/staff/${s.id}`)}
-                      className="flex-1 h-9 inline-flex items-center justify-center gap-1.5 rounded-full bg-white text-[13px] font-medium text-ink hover:bg-ink hover:text-white transition-colors"
-                    >
-                      <Pencil className="size-3.5" /> Open workspace
-                    </button>
-                    <button
-                      onClick={() => removeStaff(s.id, s.name)}
-                      aria-label={`Remove ${s.name}`}
-                      className="h-9 w-9 inline-flex items-center justify-center rounded-full bg-white text-ink/55 hover:bg-red-600 hover:text-white transition-colors opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-                    >
-                      <Trash2 className="size-3.5" />
-                    </button>
-                  </div>
-                </motion.article>
-              ))}
-            </motion.div>
-          )}
-          </div>
-        )}
-
-        {tab === "spaces" && (
-          <div className="pt-1">
-          {loading ? (
-            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {Array.from({ length: 3 }).map((_, i) => (
-                <Skeleton key={i} className="h-40 rounded-[1.4rem] bg-ink/[0.06]" />
-              ))}
-            </div>
-          ) : resources.length === 0 ? (
-            <EmptyBlock
-              icon={<Armchair className="size-8" />}
-              title="No spaces yet"
-              blurb="Stylist? You don't need this. Restaurants, clinics and spas: add tables, rooms or equipment here."
-              actionLabel="Add space"
-              onAction={() => {
-                setSelectedResource(null);
-                setResourceWizardOpen(true);
-              }}
-            />
-          ) : (
-            <motion.div layout className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {resources.map((r, i) => {
-                const Icon = KIND_ICON[r.kind] ?? Boxes;
-                return (
+            {loading ? (
+              <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {Array.from({ length: 3 }).map((_, i) => (
+                  <Skeleton key={i} className="h-44 rounded-[1.4rem] bg-ink/[0.06]" />
+                ))}
+              </div>
+            ) : staff.length === 0 ? (
+              <EmptyBlock
+                icon={<Users className="size-8" />}
+                title="No providers yet"
+                blurb="Solo? Skip this — bookings work without any providers. Add stylists, doctors or therapists as you grow."
+                actionLabel="Add provider"
+                onAction={() => {
+                  setSelectedStaff(null);
+                  setStaffWizardOpen(true);
+                }}
+              />
+            ) : (
+              <motion.div layout className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {people.map((s, i) => (
                   <motion.article
-                    key={r.id}
+                    key={s.id}
                     layout
                     initial={reduceMotion ? false : { opacity: 0, y: 16 }}
                     animate={{ opacity: 1, y: 0 }}
                     transition={{ delay: Math.min(i * 0.05, 0.3), duration: 0.35, ease: EASE }}
-                    className="group rounded-[1.4rem] bg-ink/[0.045] hover:bg-ink/[0.065] transition-colors p-4"
+                    whileHover={
+                      reduceMotion
+                        ? undefined
+                        : { y: -3, transition: { type: "spring", stiffness: 450, damping: 22 } }
+                    }
+                    className="group flex flex-col gap-2 rounded-[1.4rem] bg-white border border-stone-200 transition-shadow hover:shadow-md p-5"
                   >
                     <div className="flex items-start gap-3">
                       <motion.span
-                        whileHover={reduceMotion ? undefined : { rotate: -6, scale: 1.06 }}
-                        className="p-2.5 rounded-2xl bg-white text-ink shrink-0"
+                        whileHover={reduceMotion ? undefined : { scale: 1.15, rotate: -5 }}
+                        transition={{ type: "spring", stiffness: 400, damping: 12 }}
+                        className="size-12 rounded-full flex items-center justify-center text-white font-bold shrink-0"
+                        style={{ backgroundColor: s.color ?? "#178a4c" }}
                       >
-                        <Icon className="size-5" />
+                        {s.name
+                          .trim()
+                          .split(/\s+/)
+                          .slice(0, 2)
+                          .map((part) => part[0])
+                          .join("")
+                          .toUpperCase()}
                       </motion.span>
                       <div className="min-w-0 flex-1">
-                        <p className="font-semibold text-sm truncate text-ink">{r.name}</p>
-                        <p className="text-xs text-ink/50">
-                          {r.kind}
-                          {r.capacity != null ? ` · seats ${r.capacity}` : ""}
+                        <p className="font-semibold text-sm truncate text-ink">{s.name}</p>
+                        <p className="text-xs text-ink/50 truncate">
+                          {[s.role, s.specialty].filter(Boolean).join(" · ") || "Provider"}
                         </p>
                       </div>
                       <span
                         className={cn(
                           "text-[10px] font-semibold px-2.5 py-1 rounded-full shrink-0",
-                          r.isActive ? "bg-brand/15 text-brand-deep" : "bg-ink/10 text-ink/45",
+                          s.isActive ? "bg-brand/15 text-brand-deep" : "bg-ink/10 text-ink/45",
                         )}
                       >
-                        {r.isActive ? "Active" : "Off"}
+                        {s.isActive ? "Active" : "Off"}
                       </span>
                     </div>
-                    {(r.serviceLinks?.length ?? 0) > 0 && (
+                    {(s.services?.length ?? 0) > 0 && (
                       <div className="flex flex-wrap gap-1 mt-3">
-                        {r.serviceLinks!.slice(0, 3).map((l) => (
-                          <span key={l.service.id} className="text-[10px] font-medium px-2 py-1 rounded-full bg-white text-ink/60">
-                            {l.service.name}
+                        {s.services!.slice(0, 3).map((svc) => (
+                          <span
+                            key={svc.id}
+                            className="text-[10px] font-medium px-2 py-1 rounded-full bg-white text-ink/60"
+                          >
+                            {svc.name}
                           </span>
                         ))}
+                        {s.services!.length > 3 && (
+                          <span className="text-[10px] font-medium px-2 py-1 rounded-full bg-white text-ink/60">
+                            +{s.services!.length - 3}
+                          </span>
+                        )}
                       </div>
                     )}
-                    <div className="flex gap-1.5 mt-3">
+                    <div className="flex gap-1.5 border-t border-stone-100 pt-3 mt-auto">
                       <button
-                        onClick={() => {
-                          setSelectedResource(r);
-                          setResourceOpen(true);
-                        }}
+                        onClick={() => router.push(`/resources/staff/${s.id}`)}
                         className="flex-1 h-9 inline-flex items-center justify-center gap-1.5 rounded-full bg-white text-[13px] font-medium text-ink hover:bg-ink hover:text-white transition-colors"
                       >
-                        <Pencil className="size-3.5" /> Manage
+                        <Pencil className="size-3.5" /> Schedule
                       </button>
                       <button
-                        onClick={() => removeResource(r.id, r.name)}
-                        aria-label={`Remove ${r.name}`}
-                        className="h-9 w-9 inline-flex items-center justify-center rounded-full bg-white text-ink/55 hover:bg-red-600 hover:text-white transition-colors opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                        className="h-9 inline-flex items-center justify-center gap-1.5 rounded-full px-3 bg-stone-100 hover:bg-orange-100 text-[13px]"
+                        aria-label={`Time off for ${s.name}`}
+                        onClick={() => router.push(`/holidays?scope=staff:${s.id}`)}
+                      >
+                        <CalendarOff size={14} /> Time off
+                      </button>
+                      <button
+                        onClick={() => removeStaff(s.id, s.name)}
+                        aria-label={`Remove ${s.name}`}
+                        className="h-9 w-9 inline-flex items-center justify-center rounded-full bg-white text-ink/55 hover:bg-red-600 hover:text-white transition-colors opacity-75 group-hover:opacity-100 focus-visible:opacity-100"
                       >
                         <Trash2 className="size-3.5" />
                       </button>
                     </div>
                   </motion.article>
-                );
-              })}
-            </motion.div>
-          )}
+                ))}
+              </motion.div>
+            )}
+          </div>
+        )}
+
+        {tab === "spaces" && (
+          <div className="pt-1">
+            {loading ? (
+              <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {Array.from({ length: 3 }).map((_, i) => (
+                  <Skeleton key={i} className="h-40 rounded-[1.4rem] bg-ink/[0.06]" />
+                ))}
+              </div>
+            ) : resources.length === 0 ? (
+              <EmptyBlock
+                icon={<Armchair className="size-8" />}
+                title="No spaces yet"
+                blurb="Stylist? You don't need this. Restaurants, clinics and spas: add tables, rooms or equipment here."
+                actionLabel="Add space"
+                onAction={() => {
+                  setSelectedResource(null);
+                  setResourceWizardOpen(true);
+                }}
+              />
+            ) : (
+              <motion.div layout className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {spaces.map((r, i) => {
+                  const Icon = KIND_ICON[r.kind] ?? Boxes;
+                  return (
+                    <motion.article
+                      key={r.id}
+                      layout
+                      initial={reduceMotion ? false : { opacity: 0, y: 16 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ delay: Math.min(i * 0.05, 0.3), duration: 0.35, ease: EASE }}
+                      whileHover={
+                        reduceMotion
+                          ? undefined
+                          : { y: -3, transition: { type: "spring", stiffness: 450, damping: 22 } }
+                      }
+                      className="group flex flex-col gap-2 rounded-[1.4rem] bg-white border border-stone-200 transition-shadow hover:shadow-md p-5"
+                    >
+                      <div className="flex items-start gap-3">
+                        <motion.span
+                          whileHover={reduceMotion ? undefined : { rotate: -6, scale: 1.06 }}
+                          className="p-2.5 rounded-2xl bg-white text-ink shrink-0"
+                        >
+                          <Icon className="size-5" />
+                        </motion.span>
+                        <div className="min-w-0 flex-1">
+                          <p className="font-semibold text-sm truncate text-ink">{r.name}</p>
+                          <p className="text-xs text-ink/50">
+                            {r.kind}
+                            {r.capacity != null ? ` · seats ${r.capacity}` : ""}
+                          </p>
+                        </div>
+                        <span
+                          className={cn(
+                            "text-[10px] font-semibold px-2.5 py-1 rounded-full shrink-0",
+                            r.isActive ? "bg-brand/15 text-brand-deep" : "bg-ink/10 text-ink/45",
+                          )}
+                        >
+                          {r.isActive ? "Active" : "Off"}
+                        </span>
+                      </div>
+                      {(r.serviceLinks?.length ?? 0) > 0 && (
+                        <div className="flex flex-wrap gap-1 mt-3">
+                          {r.serviceLinks!.slice(0, 3).map((l) => (
+                            <span
+                              key={l.service.id}
+                              className="text-[10px] font-medium px-2 py-1 rounded-full bg-white text-ink/60"
+                            >
+                              {l.service.name}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      <div className="flex gap-1.5 border-t border-stone-100 pt-3 mt-auto">
+                        <button
+                          onClick={() => {
+                            setSelectedResource(r);
+                            setResourceOpen(true);
+                          }}
+                          className="flex-1 h-9 inline-flex items-center justify-center gap-1.5 rounded-full bg-white text-[13px] font-medium text-ink hover:bg-ink hover:text-white transition-colors"
+                        >
+                          <Pencil className="size-3.5" /> Manage
+                        </button>
+                        <button
+                          className="h-9 inline-flex items-center justify-center gap-1.5 rounded-full px-3 bg-stone-100 hover:bg-orange-100 text-[13px]"
+                          aria-label={`Time off for ${r.name}`}
+                          onClick={() => router.push(`/holidays?scope=resource:${r.id}`)}
+                        >
+                          <CalendarOff size={14} /> Time off
+                        </button>
+                        <button
+                          onClick={() => removeResource(r.id, r.name)}
+                          aria-label={`Remove ${r.name}`}
+                          className="h-9 w-9 inline-flex items-center justify-center rounded-full bg-white text-ink/55 hover:bg-red-600 hover:text-white transition-colors opacity-75 group-hover:opacity-100 focus-visible:opacity-100"
+                        >
+                          <Trash2 className="size-3.5" />
+                        </button>
+                      </div>
+                    </motion.article>
+                  );
+                })}
+              </motion.div>
+            )}
           </div>
         )}
       </div>
@@ -394,11 +470,7 @@ export default function ResourcesPage() {
           load();
         }}
       />
-      <StaffWizard
-        open={staffWizardOpen}
-        onOpenChange={setStaffWizardOpen}
-        onCreated={() => load()}
-      />
+      <StaffWizard open={staffWizardOpen} onOpenChange={setStaffWizardOpen} onCreated={() => load()} />
       <ResourceWizard
         open={resourceWizardOpen}
         onOpenChange={setResourceWizardOpen}

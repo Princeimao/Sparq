@@ -1,41 +1,31 @@
 "use client";
-
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { useState, useEffect, useCallback } from "react";
+import { useWorkspaceClock } from "@/components/WorkspaceClock";
 import Link from "next/link";
-import { api } from "@/lib/api";
-import { toast } from "sonner";
-import { NumberTicker } from "@/components/bits/NumberTicker";
-import { SlidePills } from "@/components/bits/SlidePills";
+import { motion, useMotionValue, useReducedMotion, useTransform } from "framer-motion";
+import { AreaChart, Area, Tooltip, CartesianGrid, ResponsiveContainer, XAxis, YAxis } from "recharts";
 import {
-  ArrowRight,
   ArrowUpRight,
-  CalendarCheck,
-  PackageX,
-  RefreshCw,
-  ShoppingBag,
-  TrendingDown,
-  TrendingUp,
-  TriangleAlert,
-  Users,
+  CalendarDays,
+  ChevronLeft,
+  ChevronRight,
+  Plus,
+  Package,
+  UsersRound,
   Wallet,
+  RefreshCw,
+  CalendarPlus,
+  ArrowRight,
+  TrendingUp,
+  TrendingDown,
 } from "lucide-react";
+import { api } from "@/lib/api";
 import { useAppSelector } from "@/lib/store";
-import { cn } from "@/lib/utils";
-import {
-  Area,
-  AreaChart,
-  Cell,
-  Pie,
-  PieChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
-
-// ─── Types (all new fields optional — backend extends additively) ────────────
-
+import { listBookings, type Booking } from "@/lib/bookings";
+import { NewBookingDialog } from "@/components/calendar/NewBookingDialog";
+import { BookingDrawer } from "@/components/calendar/BookingDrawer";
+import { toast } from "sonner";
+import "./overview.css";
 interface DashboardData {
   metrics: {
     totalSales: number;
@@ -104,8 +94,7 @@ const inrShort = (n: number = 0) => {
   return inr0(n);
 };
 
-function greeting(): string {
-  const h = new Date().getHours();
+function greeting(h: number): string {
   if (h < 12) return "Good morning";
   if (h < 17) return "Good afternoon";
   return "Good evening";
@@ -115,672 +104,458 @@ function timeHM(iso: string): string {
   return new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 
-const EASE = [0.22, 1, 0.36, 1] as const;
-
-const STATUS_COLORS: Record<string, string> = {
-  PAID: "#178a4c",
-  COMPLETED: "#0c2b1d",
-  PENDING: "#d97706",
-  CANCELLED: "#dc2626",
-  CONFIRMED: "#2563eb",
-  NO_SHOW: "#71717a",
-};
-
-// ─── Page ────────────────────────────────────────────────────────────────────
+const spring = { type: "spring", stiffness: 430, damping: 28 } as const;
+function shift(date: Date, n: number) {
+  const d = new Date(date);
+  d.setDate(d.getDate() + n);
+  return d;
+}
+function Agenda({
+  selected,
+  onSelect,
+  onNew,
+  version,
+  onOpen,
+}: {
+  selected: Date;
+  onSelect: (d: Date) => void;
+  onNew: () => void;
+  version: number;
+  onOpen: (id: string) => void;
+}) {
+  const monday = shift(selected, -((selected.getDay() + 6) % 7));
+  monday.setHours(0, 0, 0, 0);
+  const from = monday.toISOString(),
+    to = shift(monday, 7).toISOString();
+  const [week, setWeek] = useState<Booking[]>([]);
+  const [state, setState] = useState("loading");
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    let live = true;
+    async function fetchWeek() {
+      setState("loading");
+      try {
+        const rows: Booking[] = [];
+        for (let page = 1; live; page++) {
+          const data = await listBookings({ from, to, limit: 100, page });
+          rows.push(...data.bookings);
+          if (page >= (data.pagination?.totalPages ?? 1)) break;
+        }
+        if (live) {
+          setWeek(
+            rows
+              .filter((b) => b.status !== "CANCELLED")
+              .sort((a, b) => Date.parse(a.startTime) - Date.parse(b.startTime)),
+          );
+          setState("ready");
+        }
+      } catch {
+        if (live) setState("error");
+      }
+    }
+    fetchWeek();
+    return () => {
+      live = false;
+    };
+  }, [from, to, version, retry]);
+  const forDay = (d: Date) =>
+    week.filter((b) => new Date(b.startTime).toDateString() === d.toDateString());
+  const rows = forDay(selected);
+  const x = useMotionValue(0);
+  const scaleX = useTransform(x, [-45, 0, 45], [1.07, 1, 1.07]);
+  const reduce = useReducedMotion();
+  const today = selected.toDateString() === new Date().toDateString();
+  return (
+    <section className="sp-card agenda">
+      <div className="section-title">
+        <h2>Schedule</h2>
+        <Link href="/calendar">
+          Calendar <ArrowUpRight size={15} />
+        </Link>
+      </div>
+      <div className="month-nav">
+        <button onClick={() => onSelect(new Date())} title="Jump to today">
+          {selected.toLocaleDateString("en-US", { month: "long", year: "numeric" })}
+        </button>
+        <button
+          className="sp-icon"
+          aria-label="Previous week"
+          onClick={() => onSelect(shift(selected, -7))}
+        >
+          <ChevronLeft size={17} />
+        </button>
+        <button className="sp-icon" aria-label="Next week" onClick={() => onSelect(shift(selected, 7))}>
+          <ChevronRight size={17} />
+        </button>
+      </div>
+      <motion.div
+        className="agenda-days"
+        drag={reduce ? false : "x"}
+        style={{ x, scaleX, touchAction: "pan-y" }}
+        dragConstraints={{ left: 0, right: 0 }}
+        dragElastic={0.19}
+        dragSnapToOrigin
+        dragTransition={{ bounceStiffness: 560, bounceDamping: 25 }}
+        onDragEnd={(_, info) => {
+          if (Math.abs(info.offset.x) > 58) onSelect(shift(selected, info.offset.x < 0 ? 7 : -7));
+        }}
+      >
+        {Array.from({ length: 7 }, (_, i) => {
+          const day = shift(monday, i),
+            active = day.toDateString() === selected.toDateString();
+          return (
+            <button
+              key={i}
+              aria-label={day.toDateString()}
+              aria-pressed={active}
+              onClick={() => onSelect(day)}
+            >
+              {active && <motion.i layoutId="activeDay" transition={spring} />}
+              {day.toLocaleDateString("en-US", { weekday: "short" }).slice(0, 2)}
+              <b>{day.getDate()}</b>
+              {state === "ready" && forDay(day).length > 0 && <em />}
+            </button>
+          );
+        })}
+      </motion.div>
+      <div className="agenda-heading" aria-live="polite">
+        {today
+          ? "Today"
+          : selected.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "short" })}
+        {state === "ready" && (
+          <span>
+            {rows.length} booking{rows.length === 1 ? "" : "s"}
+          </span>
+        )}
+      </div>
+      <div className="agenda-items" key={selected.toDateString()}>
+        {state === "loading" ? (
+          <p>Loading schedule…</p>
+        ) : state === "error" ? (
+          <button onClick={() => setRetry((v) => v + 1)}>Couldn’t load schedule. Retry</button>
+        ) : rows.length === 0 ? (
+          <div className="agenda-empty">
+            <CalendarDays size={26} />
+            No bookings for this day
+          </div>
+        ) : (
+          rows.map((b, i) => (
+            <motion.button
+              key={b.id}
+              className="agenda-row"
+              onClick={() => onOpen(b.id)}
+              initial={{ opacity: 0, y: reduce ? 0 : 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ ...spring, delay: Math.min(i, 5) * 0.038 }}
+              whileHover={reduce ? {} : { x: 3 }}
+              whileTap={reduce ? {} : { scale: 0.985 }}
+            >
+              <time>{timeHM(b.startTime)}</time>
+              <span className="sp-avatar">
+                {b.customerName
+                  ?.split(" ")
+                  .slice(0, 2)
+                  .map((w) => w[0])
+                  .join("")
+                  .toUpperCase() || "G"}
+              </span>
+              <span className="person-name">
+                {b.customerName || "Guest"}
+                <small>{b.service?.name ?? "Booking"}</small>
+              </span>
+              <span
+                className="status-mark"
+                data-state={b.status}
+                title={b.status}
+                aria-label={b.status}
+              />
+              <ChevronRight size={15} />
+            </motion.button>
+          ))
+        )}
+      </div>
+      <button className="agenda-new" onClick={onNew}>
+        <CalendarPlus size={16} />
+        Book for{" "}
+        {today ? "today" : selected.toLocaleDateString(undefined, { month: "short", day: "numeric" })}
+      </button>
+    </section>
+  );
+}
 
 export default function DashboardPage() {
-  const reduceMotion = useReducedMotion();
-  const { user } = useAppSelector((state) => state.auth);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
+  const { hour, night, now: localNow, timeZone } = useWorkspaceClock();
+  const name = useAppSelector((s) => s.auth.user?.name)?.split(" ")[0];
   const [data, setData] = useState<DashboardData | null>(null);
-  const [range, setRange] = useState<"week" | "month">("week");
-  const [nowTick] = useState(() => Date.now());
-
-  const load = useCallback(async (silent = false) => {
-    if (!silent) setLoading(true);
-    else setRefreshing(true);
-    try {
-      const res = await api.get("/dashboard/stats");
-      const payload = res.data?.success ? res.data.data : (res.data ?? null);
-      if (payload) setData(payload);
-    } catch {
-      toast.error("Could not load dashboard stats");
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
+  const [loading, setLoading] = useState(true);
+  const [version, setVersion] = useState(0);
+  const [selected, setSelected] = useState(() => new Date());
+  const [create, setCreate] = useState(false);
+  const [detail, setDetail] = useState<string | null>(null);
+  const [annual, setAnnual] = useState(false);
+  const [orders, setOrders] = useState(true);
+  const reduce = useReducedMotion();
+  const refresh = useCallback(() => {
+    setLoading(true);
+    setVersion((v) => v + 1);
   }, []);
-
   useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      setLoading(true);
-      try {
-        const res = await api.get("/dashboard/stats");
-        const payload = res.data?.success ? res.data.data : (res.data ?? null);
-        if (payload && !cancelled) setData(payload);
-      } catch {
-        if (!cancelled) toast.error("Could not load dashboard stats");
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
+    let live = true;
+    api
+      .get("/dashboard/stats")
+      .then((res) => {
+        if (live) setData(res.data.data ?? res.data);
+      })
+      .catch(() => {
+        if (live) toast.error("Could not load overview");
+      })
+      .finally(() => {
+        if (live) setLoading(false);
+      });
     return () => {
-      cancelled = true;
+      live = false;
     };
-  }, []);
-
-  const firstName = user?.name?.split(" ")[0] ?? "there";
-  const todayLabel = new Date().toLocaleDateString(undefined, {
-    weekday: "long",
-    month: "short",
-    day: "numeric",
-  });
-
-  const today = data?.today;
-  const delta = today?.revenueDeltaPct ?? 0;
-  const deltaUp = delta >= 0;
-
-  const chartData = useMemo(
-    () =>
-      range === "week"
-        ? (data?.weeklySales ?? []).map((d) => ({ label: d.day, revenue: d.revenue, orders: d.orders }))
-        : (data?.monthlySales ?? []).map((m) => ({ label: m.month, revenue: m.earning, orders: m.orders })),
-    [data, range],
-  );
-
-  const chartTotal = useMemo(
-    () => chartData.reduce((s, d) => s + (d.revenue || 0), 0),
-    [chartData],
-  );
-
-  const donutData = useMemo(
-    () => (data?.orderStatus ?? []).filter((s) => s.count > 0),
-    [data],
-  );
-
-  const pending = useMemo(() => data?.pendingOrders ?? [], [data]);
-  const lowStock = useMemo(() => data?.lowStock ?? [], [data]);
-  const todays = useMemo(() => data?.todaysBookings ?? [], [data]);
-  const attentionCount = pending.length + lowStock.length;
-
-  const nextBooking = useMemo(() => {
-    return todays.find((b) => new Date(b.startTime).getTime() >= nowTick - 30 * 60000) ?? null;
-  }, [todays, nowTick]);
-
+  }, [version]);
+  const chart = annual
+    ? (data?.monthlySales ?? []).map((m) => ({ label: m.month, revenue: m.earning, orders: m.orders }))
+    : (data?.weeklySales ?? []).map((d) => ({ ...d, label: d.day }));
+  const total = chart.reduce((n, d) => n + d.revenue, 0);
+  const delta = data?.today?.revenueDeltaPct;
+  const stats = [
+    { title: "Today’s revenue", value: inr0(data?.today?.revenue), icon: Wallet, href: "#revenue" },
+    {
+      title: "Bookings today",
+      value: data?.today?.bookings ?? 0,
+      icon: CalendarDays,
+      href: "/calendar",
+    },
+    { title: "Orders today", value: data?.today?.orders ?? 0, icon: Package, href: "#orders" },
+    {
+      title: "Total customers",
+      value: data?.metrics.customersCount ?? 0,
+      icon: UsersRound,
+      href: "/customers",
+    },
+  ];
   return (
-    <div className="relative p-6 max-w-7xl mx-auto space-y-5">
-      {!reduceMotion && (
-        <motion.div
-          aria-hidden
-          className="pointer-events-none absolute -top-24 right-0 size-72 rounded-full bg-brand/10 blur-[110px]"
-          animate={{ x: [0, -20, 0], y: [0, 20, 0] }}
-          transition={{ duration: 14, repeat: Infinity, ease: "easeInOut" }}
-        />
-      )}
-
-      {/* Header */}
-      <motion.div
-        initial={reduceMotion ? false : { opacity: 0, y: 16 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.45, ease: EASE }}
-        className="relative flex flex-col lg:flex-row lg:items-end gap-4"
-      >
-        <div>
-          <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-brand">
-            {todayLabel}
-          </p>
-          <h1 className="text-4xl font-semibold tracking-[-0.03em] text-ink mt-1">
-            {greeting()}, {firstName}
-          </h1>
-          <p className="text-[15px] text-ink/55 mt-1.5">
-            {attentionCount > 0
-              ? `${attentionCount} thing${attentionCount === 1 ? "" : "s"} need${attentionCount === 1 ? "s" : ""} your eye today.`
-              : "Everything's quiet — a good day to grow."}
-          </p>
+    <div className="sp-home">
+      <header className="welcome" data-night={night}>
+        <div className="sp-label">
+          {localNow.toLocaleDateString("en-US", {
+            timeZone,
+            weekday: "long",
+            month: "long",
+            day: "numeric",
+            year: "numeric",
+          })}
         </div>
-        <div className="flex items-center gap-2 lg:ml-auto">
-          <SlidePills
-            id="dashboard-range"
-            size="sm"
-            value={range}
-            onChange={setRange}
-            options={[
-              { value: "week", label: "Week" },
-              { value: "month", label: "Month" },
-            ]}
-          />
+        <h1>
+          {greeting(hour)}
+          {name && (
+            <>
+              , <em>{name}</em>
+            </>
+          )}
+        </h1>
+        <div className="welcome-actions">
           <button
-            onClick={() => load(true)}
-            disabled={loading || refreshing}
-            aria-label="Refresh stats"
-            className="rounded-full size-9 shrink-0 flex items-center justify-center bg-ink/[0.05] text-ink/60 hover:text-ink hover:bg-ink/10 transition-colors disabled:opacity-50"
+            className="sp-btn"
+            onClick={() => {
+              setSelected(new Date());
+              setCreate(true);
+            }}
           >
-            <RefreshCw className={cn("size-3.5", refreshing && "animate-spin")} />
+            <Plus size={17} />
+            New booking
+          </button>
+          <button
+            className="sp-icon"
+            aria-label="Refresh overview"
+            title="Refresh overview"
+            onClick={refresh}
+          >
+            <RefreshCw className={loading ? "animate-spin" : ""} size={16} />
           </button>
         </div>
-      </motion.div>
-
-      {loading ? (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <div key={i} className="h-36 rounded-[1.4rem] bg-ink/[0.045] animate-pulse" />
-          ))}
-          <div className="h-72 rounded-[1.6rem] bg-ink/[0.045] animate-pulse col-span-2 lg:col-span-4" />
-        </div>
+      </header>
+      {!data && !loading ? (
+        <button onClick={refresh}>Overview unavailable. Retry</button>
       ) : (
         <>
-          {/* KPI tiles */}
-          <div className="relative grid grid-cols-2 lg:grid-cols-4 gap-3">
-            {/* Revenue hero */}
-            <motion.div
-              initial={reduceMotion ? false : { opacity: 0, y: 16 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.45, ease: EASE }}
-              className="col-span-2 rounded-[1.6rem] bg-ink text-white p-5 overflow-hidden"
-            >
-              <div className="flex items-start justify-between gap-3">
+          <div className="sp-card numbers">
+            {stats.map(({ title, value, icon: Icon, href }, i) => (
+              <Link
+                href={href}
+                key={title}
+                onClick={() => {
+                  if (href === "#orders") setOrders(true);
+                }}
+              >
+                <span>
+                  <Icon size={17} />
+                  {title}
+                </span>
                 <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-white/55 flex items-center gap-1.5">
-                    <Wallet className="size-3.5" /> Revenue today
-                  </p>
-                  <p className="text-4xl font-semibold tracking-tight tabular-nums mt-2">
-                    ₹<NumberTicker value={Math.round(today?.revenue ?? 0)} />
-                  </p>
-                  <span
-                    className={cn(
-                      "inline-flex items-center gap-1 mt-2 rounded-full px-2.5 py-1 text-[11px] font-semibold tabular-nums",
-                      deltaUp ? "bg-brand/25 text-emerald-300" : "bg-red-500/20 text-red-300",
-                    )}
+                  <motion.b
+                    key={String(value)}
+                    initial={{ opacity: 0, y: reduce ? 0 : 7 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={spring}
                   >
-                    {deltaUp ? <TrendingUp className="size-3" /> : <TrendingDown className="size-3" />}
-                    {deltaUp ? "+" : ""}{delta}% vs yesterday
-                  </span>
+                    {data ? value : "—"}
+                  </motion.b>
+                  {i === 0 && delta != null && delta !== 0 && (
+                    <small title="Compared with yesterday" className={delta < 0 ? "loss" : ""}>
+                      {delta < 0 ? <TrendingDown size={13} /> : <TrendingUp size={13} />}
+                      {Math.abs(delta).toFixed(0)}%
+                    </small>
+                  )}
                 </div>
-                <div className="hidden sm:block w-36 h-20 shrink-0 -mr-2">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <AreaChart data={chartData} margin={{ top: 4, bottom: 0, left: 0, right: 0 }}>
-                      <defs>
-                        <linearGradient id="dbSpark" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopColor="#178a4c" stopOpacity={0.7} />
-                          <stop offset="100%" stopColor="#178a4c" stopOpacity={0} />
-                        </linearGradient>
-                      </defs>
-                      <Area
-                        type="monotone"
-                        dataKey="revenue"
-                        stroke="#4ade80"
-                        strokeWidth={2}
-                        fill="url(#dbSpark)"
-                        isAnimationActive={!reduceMotion}
-                      />
-                    </AreaChart>
-                  </ResponsiveContainer>
-                </div>
-              </div>
-              <p className="text-xs text-white/50 mt-2 tabular-nums">
-                {inrShort(data?.period?.weekRevenue)} this week · {inrShort(data?.period?.monthRevenue)} this month
-              </p>
-            </motion.div>
-
-            <KpiTile
-              index={1}
-              reduceMotion={!!reduceMotion}
-              label="Orders today"
-              icon={<ShoppingBag className="size-4" />}
-              value={today?.orders ?? 0}
-              sub={(data?.unpaidAmount ?? 0) > 0 ? `${inrShort(data?.unpaidAmount)} awaiting payment` : "All collected"}
-              href="/customers"
-            />
-            <KpiTile
-              index={2}
-              reduceMotion={!!reduceMotion}
-              label="Bookings today"
-              icon={<CalendarCheck className="size-4" />}
-              value={today?.bookings ?? todays.length}
-              sub={nextBooking ? `Next ${timeHM(nextBooking.startTime)} · ${nextBooking.customerName}` : "Nothing scheduled"}
-              href="/calendar"
-            />
+              </Link>
+            ))}
           </div>
-
-          {/* Customers strip */}
-          <motion.div
-            initial={reduceMotion ? false : { opacity: 0, y: 14 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.4, delay: 0.08, ease: EASE }}
-            className="relative flex flex-wrap items-center gap-x-6 gap-y-2 rounded-[1.4rem] bg-ink/[0.045] px-5 py-3.5"
-          >
-            <span className="flex items-center gap-2 text-sm text-ink/60">
-              <Users className="size-4 text-brand" />
-              <span className="font-semibold text-ink tabular-nums">{data?.newCustomersWeek ?? 0}</span>
-              new this week
-            </span>
-            <span className="text-sm text-ink/60">
-              <span className="font-semibold text-ink tabular-nums">{data?.metrics.customersCount ?? 0}</span> total customers
-            </span>
-            <span className="text-sm text-ink/60">
-              <span className="font-semibold text-ink tabular-nums">{data?.metrics.messagesCount ?? 0}</span> WhatsApp messages
-            </span>
-            <Link
-              href="/customers"
-              className="ml-auto inline-flex items-center gap-1 text-[13px] font-semibold text-ink hover:text-brand transition-colors"
-            >
-              View customers <ArrowRight className="size-3.5" />
-            </Link>
-          </motion.div>
-
-          {/* Revenue chart + donut */}
-          <div className="relative grid grid-cols-12 gap-3">
-            <motion.div
-              initial={reduceMotion ? false : { opacity: 0, y: 16 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.45, delay: 0.1, ease: EASE }}
-              className="col-span-12 xl:col-span-8 rounded-[1.6rem] bg-ink/[0.045] p-5"
-            >
-              <div className="flex items-baseline justify-between gap-3 flex-wrap">
-                <div>
-                  <h2 className="text-base font-semibold tracking-tight text-ink">Revenue</h2>
-                  <p className="text-xs text-ink/50">
-                    {range === "week" ? "Last 7 days" : "Last 12 months"}
-                  </p>
+          <div className="sp-grid">
+            <section id="revenue" className="sp-card sp-revenue">
+              <div className="section-title">
+                <h2>Revenue</h2>
+                <div className="sp-segment">
+                  {["7 days", "12 months"].map((v, i) => (
+                    <button key={v} aria-pressed={annual === !!i} onClick={() => setAnnual(!!i)}>
+                      {annual === !!i && <motion.i layoutId="chart-period" transition={spring} />}
+                      {v}
+                    </button>
+                  ))}
                 </div>
-                <p className="text-2xl font-semibold tracking-tight tabular-nums text-ink">
-                  {inrShort(chartTotal)}
-                </p>
               </div>
-              <div className="h-60 mt-3">
+              <div className="revenue-total">
+                {data ? inr0(total) : "—"} <span>{chart.reduce((n, d) => n + d.orders, 0)} orders</span>
+              </div>
+              <div className="plot">
                 <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={chartData} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+                  <AreaChart data={chart} margin={{ top: 14, left: 0, right: 14, bottom: 0 }}>
                     <defs>
-                      <linearGradient id="dbRevenue" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#14160f" stopOpacity={0.25} />
-                        <stop offset="100%" stopColor="#14160f" stopOpacity={0.02} />
+                      <linearGradient id="wash" x1="0" y1="0" x2="0" y2="1">
+                        <stop stopColor="#dc7848" stopOpacity=".34" />
+                        <stop offset="100%" stopColor="#e6a271" stopOpacity=".025" />
                       </linearGradient>
                     </defs>
+                    <CartesianGrid vertical={false} strokeDasharray="3 5" stroke="#e4e0d8" />
                     <XAxis
                       dataKey="label"
-                      tickLine={false}
                       axisLine={false}
-                      tick={{ fontSize: 11, fill: "rgba(20,22,15,0.45)" }}
-                      dy={6}
+                      tickLine={false}
+                      tickMargin={10}
+                      tick={{ fontSize: 11, fill: "#746e64" }}
                     />
                     <YAxis
-                      tickLine={false}
                       axisLine={false}
-                      width={52}
-                      tick={{ fontSize: 11, fill: "rgba(20,22,15,0.45)" }}
-                      tickFormatter={(v: number) => inrShort(v)}
+                      tickLine={false}
+                      tickFormatter={inrShort}
+                      tick={{ fontSize: 11, fill: "#746e64" }}
+                      width={54}
+                      tickCount={5}
                     />
                     <Tooltip
-                      content={<RevenueTip />}
-                      cursor={{ stroke: "rgba(20,22,15,0.2)", strokeWidth: 1 }}
+                      formatter={(v) => [inr0(Number(v)), "Revenue"]}
+                      contentStyle={{ border: "0", borderRadius: 12, boxShadow: "0 4px 18px #33221118" }}
                     />
                     <Area
-                      type="monotone"
                       dataKey="revenue"
-                      stroke="#14160f"
-                      strokeWidth={2.5}
-                      fill="url(#dbRevenue)"
-                      isAnimationActive={!reduceMotion}
+                      type="monotone"
+                      stroke="#c8552b"
+                      strokeWidth={2.7}
+                      fill="url(#wash)"
+                      isAnimationActive={!reduce}
+                      animationDuration={550}
+                      dot={{ r: 3.5, strokeWidth: 2, fill: "white" }}
+                      activeDot={{ r: 6 }}
                     />
                   </AreaChart>
                 </ResponsiveContainer>
               </div>
-            </motion.div>
-
-            <motion.div
-              initial={reduceMotion ? false : { opacity: 0, y: 16 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.45, delay: 0.16, ease: EASE }}
-              className="col-span-12 xl:col-span-4 rounded-[1.6rem] bg-ink/[0.045] p-5 flex flex-col"
-            >
-              <h2 className="text-base font-semibold tracking-tight text-ink">Orders by status</h2>
-              <p className="text-xs text-ink/50">Where every order stands</p>
-              {donutData.length === 0 ? (
-                <p className="text-sm text-ink/45 py-10 text-center">No orders yet</p>
-              ) : (
-                <div className="relative h-48 mt-2">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
-                      <Pie
-                        data={donutData}
-                        dataKey="count"
-                        nameKey="status"
-                        innerRadius={58}
-                        outerRadius={82}
-                        paddingAngle={3}
-                        cornerRadius={6}
-                        strokeWidth={0}
-                        isAnimationActive={!reduceMotion}
-                      >
-                        {donutData.map((s) => (
-                          <Cell key={s.status} fill={STATUS_COLORS[s.status] ?? "#71717a"} />
-                        ))}
-                      </Pie>
-                      <Tooltip content={<DonutTip />} />
-                    </PieChart>
-                  </ResponsiveContainer>
-                  <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                    <p className="text-2xl font-semibold tabular-nums text-ink">
-                      {donutData.reduce((s, d) => s + d.count, 0)}
-                    </p>
-                    <p className="text-[11px] text-ink/50">orders</p>
-                  </div>
-                </div>
-              )}
-              <div className="flex flex-wrap gap-x-4 gap-y-1.5 mt-3">
-                {donutData.map((s) => (
-                  <span key={s.status} className="flex items-center gap-1.5 text-xs text-ink/60">
-                    <span
-                      className="size-2 rounded-full"
-                      style={{ backgroundColor: STATUS_COLORS[s.status] ?? "#71717a" }}
-                    />
-                    {s.status} · <span className="font-semibold text-ink tabular-nums">{s.count}</span>
-                  </span>
-                ))}
+            </section>
+            <Agenda
+              selected={selected}
+              onSelect={setSelected}
+              version={version}
+              onOpen={setDetail}
+              onNew={() => setCreate(true)}
+            />
+            <section id="orders" className="sp-card sp-ledger">
+              <div className="section-title">
+                <h2>{orders ? "Recent orders" : "Top sellers"}</h2>
+                <button onClick={() => setOrders(!orders)}>
+                  {orders ? "Top sellers" : "Recent orders"}
+                  <ArrowRight size={15} />
+                </button>
               </div>
-            </motion.div>
-          </div>
-
-          {/* Action row */}
-          <div className="relative grid grid-cols-12 gap-3">
-            {/* Needs attention */}
-            <motion.div
-              initial={reduceMotion ? false : { opacity: 0, y: 16 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.45, delay: 0.2, ease: EASE }}
-              className="col-span-12 lg:col-span-4 rounded-[1.6rem] bg-ink text-white p-5"
-            >
-              <h2 className="text-base font-semibold tracking-tight flex items-center gap-2">
-                <TriangleAlert className="size-4 text-amber-400" /> Needs attention
-              </h2>
-              <p className="text-xs text-white/55 mt-0.5">Money and stock left on the table</p>
-              <div className="mt-4 space-y-2">
-                {pending.slice(0, 3).map((o) => (
-                  <Link
-                    key={o.id}
-                    href="/customers"
-                    className="flex items-center justify-between gap-3 rounded-2xl bg-white/[0.07] hover:bg-white/[0.12] transition-colors px-3.5 py-2.5"
-                  >
-                    <span className="min-w-0">
-                      <span className="block text-[13px] font-medium truncate">
+              {orders
+                ? data?.recentOrders?.slice(0, 5).map((o) => (
+                    <div className="ledger-line" key={o.id}>
+                      <span>
                         {o.productName}
+                        <small>{o.customer?.name || o.customer?.phone || "Guest"}</small>
                       </span>
-                      <span className="block text-[11px] text-white/55 truncate">
-                        {o.customerName ?? "Guest"} · collect payment
-                      </span>
-                    </span>
-                    <span className="text-[13px] font-semibold tabular-nums shrink-0">
+                      <small>{o.status.toLowerCase()}</small>
                       {inr0(o.amount)}
+                    </div>
+                  ))
+                : data?.topProducts?.map((p) => (
+                    <div className="ledger-line" key={p.name}>
+                      <span>{p.name}</span>
+                      <small>{p.orders} orders</small>
+                      {inr0(p.revenue)}
+                    </div>
+                  ))}
+              {!(orders ? data?.recentOrders : data?.topProducts)?.length && (
+                <p>No sales recorded yet.</p>
+              )}
+              {!!data?.orderStatus?.length && (
+                <div className="order-mix">
+                  {data.orderStatus.map((s) => (
+                    <span key={s.status}>
+                      {s.status.toLowerCase()} · {s.count}
                     </span>
-                  </Link>
-                ))}
-                {lowStock.slice(0, 2).map((p) => (
-                  <Link
-                    key={p.id}
-                    href="/products"
-                    className="flex items-center justify-between gap-3 rounded-2xl bg-white/[0.07] hover:bg-white/[0.12] transition-colors px-3.5 py-2.5"
-                  >
-                    <span className="min-w-0 flex items-center gap-2">
-                      <PackageX className="size-4 text-amber-400 shrink-0" />
-                      <span className="text-[13px] font-medium truncate">{p.name}</span>
-                    </span>
-                    <span className="text-[11px] font-semibold text-amber-300 shrink-0 tabular-nums">
-                      {p.stock} left
-                    </span>
-                  </Link>
-                ))}
-                {pending.length === 0 && lowStock.length === 0 && (
-                  <p className="text-[13px] text-white/55 py-4 text-center">
-                    Nothing pending — nicely run. ✨
-                  </p>
-                )}
-              </div>
-            </motion.div>
-
-            {/* Today's bookings */}
-            <motion.div
-              initial={reduceMotion ? false : { opacity: 0, y: 16 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.45, delay: 0.24, ease: EASE }}
-              className="col-span-12 lg:col-span-4 rounded-[1.6rem] bg-ink/[0.045] p-5"
-            >
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-base font-semibold tracking-tight text-ink">Today&apos;s lineup</h2>
-                  <p className="text-xs text-ink/50">{todays.length} booking{todays.length === 1 ? "" : "s"}</p>
-                </div>
-                <Link
-                  href="/calendar"
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-ink hover:text-brand transition-colors"
-                >
-                  Calendar <ArrowUpRight className="size-3.5" />
-                </Link>
-              </div>
-              <div className="mt-3 space-y-2">
-                {todays.length === 0 && (
-                  <p className="text-[13px] text-ink/45 py-6 text-center">
-                    A quiet day — no bookings on the books.
-                  </p>
-                )}
-                {todays.slice(0, 4).map((b) => (
-                  <div key={b.id} className="flex items-center gap-3 rounded-2xl bg-white px-3.5 py-2.5">
-                    <span className="text-[13px] font-bold tabular-nums text-ink shrink-0 w-16">
-                      {timeHM(b.startTime)}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-[13px] font-medium text-ink truncate">
-                        {b.customerName}
-                      </span>
-                      <span className="block text-[11px] text-ink/50 truncate">
-                        {b.serviceName ?? "Booking"}
-                      </span>
-                    </span>
-                    <span
-                      className="size-2 rounded-full shrink-0"
-                      style={{ backgroundColor: STATUS_COLORS[b.status] ?? "#71717a" }}
-                    />
-                  </div>
-                ))}
-              </div>
-            </motion.div>
-
-            {/* Top products */}
-            <motion.div
-              initial={reduceMotion ? false : { opacity: 0, y: 16 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.45, delay: 0.28, ease: EASE }}
-              className="col-span-12 lg:col-span-4 rounded-[1.6rem] bg-ink/[0.045] p-5"
-            >
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-base font-semibold tracking-tight text-ink">Top sellers</h2>
-                  <p className="text-xs text-ink/50">By revenue, all time</p>
-                </div>
-                <Link
-                  href="/products"
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-ink hover:text-brand transition-colors"
-                >
-                  Catalog <ArrowUpRight className="size-3.5" />
-                </Link>
-              </div>
-              {(data?.topProducts ?? []).length === 0 ? (
-                <p className="text-[13px] text-ink/45 py-6 text-center">
-                  No sales recorded yet.
-                </p>
-              ) : (
-                <div className="mt-3 space-y-2.5">
-                  {(data?.topProducts ?? []).slice(0, 4).map((p, i, arr) => {
-                    const max = arr[0]?.revenue || 1;
-                    return (
-                      <div key={p.name}>
-                        <div className="flex items-baseline justify-between gap-2">
-                          <p className="text-[13px] font-medium text-ink truncate">
-                            <span className="text-ink/35 font-bold mr-1.5 tabular-nums">{i + 1}</span>
-                            {p.name}
-                          </p>
-                          <p className="text-[13px] font-semibold tabular-nums text-ink shrink-0">
-                            {inrShort(p.revenue)}
-                          </p>
-                        </div>
-                        <div className="h-1.5 rounded-full bg-ink/10 mt-1.5 overflow-hidden">
-                          <motion.div
-                            initial={reduceMotion ? false : { width: 0 }}
-                            animate={{ width: `${Math.max(6, (p.revenue / max) * 100)}%` }}
-                            transition={{ duration: 0.7, delay: 0.3 + i * 0.08, ease: EASE }}
-                            className="h-full rounded-full bg-gradient-to-r from-brand to-ink"
-                          />
-                        </div>
-                        <p className="text-[11px] text-ink/45 mt-1 tabular-nums">{p.orders} orders</p>
-                      </div>
-                    );
-                  })}
+                  ))}
                 </div>
               )}
-            </motion.div>
+            </section>
+            <section className="sp-card sp-ledger">
+              <div className="section-title">
+                <h2>Needs attention</h2>
+                <Link href="/products">
+                  Inventory <ArrowUpRight size={15} />
+                </Link>
+              </div>
+              {data?.lowStock?.map((p) => (
+                <Link className="ledger-line" href="/products" key={p.id}>
+                  <span>{p.name}</span>
+                  {p.stock} left
+                </Link>
+              ))}
+              {data?.pendingOrders?.map((o) => (
+                <div className="ledger-line" key={o.id}>
+                  <span>
+                    {o.customerName || o.productName}
+                    <small>Pending payment</small>
+                  </span>
+                  {inr0(o.amount)}
+                </div>
+              ))}
+              {!data?.lowStock?.length && !data?.pendingOrders?.length && (
+                <p>No low stock or pending orders.</p>
+              )}
+            </section>
           </div>
-
-          {/* Recent orders */}
-          <motion.div
-            initial={reduceMotion ? false : { opacity: 0, y: 16 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.45, delay: 0.32, ease: EASE }}
-            className="relative rounded-[1.6rem] bg-ink/[0.045] p-5"
-          >
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="text-base font-semibold tracking-tight text-ink">Recent orders</h2>
-                <p className="text-xs text-ink/50">Latest transactions across channels</p>
-              </div>
-              <Link
-                href="/customers"
-                className="inline-flex items-center gap-1 text-xs font-semibold text-ink hover:text-brand transition-colors"
-              >
-                All customers <ArrowUpRight className="size-3.5" />
-              </Link>
-            </div>
-            {(data?.recentOrders ?? []).length === 0 ? (
-              <p className="text-[13px] text-ink/45 py-6 text-center">No orders yet.</p>
-            ) : (
-              <div className="mt-3 grid md:grid-cols-2 gap-2">
-                <AnimatePresence initial={false}>
-                  {(data?.recentOrders ?? []).slice(0, 6).map((o) => (
-                    <motion.div
-                      key={o.id}
-                      layout
-                      initial={reduceMotion ? false : { opacity: 0, y: 8 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      className="flex items-center justify-between gap-3 rounded-2xl bg-white px-4 py-3"
-                    >
-                      <span className="min-w-0">
-                        <span className="block text-[13px] font-medium text-ink truncate">
-                          {o.productName}
-                        </span>
-                        <span className="block text-[11px] text-ink/50 truncate">
-                          {o.customer?.name || o.customer?.phone || "Guest"} ·{" "}
-                          {new Date(o.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}
-                        </span>
-                      </span>
-                      <span className="text-right shrink-0">
-                        <span className="block text-[13px] font-semibold tabular-nums text-ink">
-                          {inr0(o.amount)}
-                        </span>
-                        <span
-                          className="inline-block mt-0.5 rounded-full px-2 py-px text-[10px] font-semibold"
-                          style={{
-                            backgroundColor: `${STATUS_COLORS[o.status] ?? "#71717a"}1a`,
-                            color: STATUS_COLORS[o.status] ?? "#71717a",
-                          }}
-                        >
-                          {o.status}
-                        </span>
-                      </span>
-                    </motion.div>
-                  ))}
-                </AnimatePresence>
-              </div>
-            )}
-          </motion.div>
         </>
       )}
+      <NewBookingDialog
+        open={create}
+        onOpenChange={setCreate}
+        defaultDate={selected}
+        onCreated={refresh}
+      />
+      <BookingDrawer bookingId={detail} onClose={() => setDetail(null)} onChanged={refresh} />
     </div>
-  );
-}
-
-function TipShell({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="rounded-2xl bg-ink text-white px-3.5 py-2.5 text-xs min-w-28">
-      <p className="font-semibold mb-1">{label}</p>
-      {children}
-    </div>
-  );
-}
-
-function RevenueTip(props: {
-  active?: boolean;
-  label?: string | number;
-  payload?: { value?: number | string; payload?: { revenue?: number; orders?: number } }[];
-}) {
-  if (!props.active || !props.payload?.length) return null;
-  const row = props.payload[0]?.payload;
-  return (
-    <TipShell label={String(props.label ?? "")}>
-      <p className="tabular-nums">{inr0(row?.revenue)}</p>
-      <p className="text-white/60 tabular-nums">{row?.orders ?? 0} orders</p>
-    </TipShell>
-  );
-}
-
-function DonutTip(props: {
-  active?: boolean;
-  payload?: { value?: number | string; payload?: { status?: string; count?: number; amount?: number } }[];
-}) {
-  if (!props.active || !props.payload?.length) return null;
-  const row = props.payload[0]?.payload;
-  return (
-    <TipShell label={row?.status ?? ""}>
-      <p className="tabular-nums">
-        {row?.count ?? 0} orders · {inrShort(row?.amount)}
-      </p>
-    </TipShell>
-  );
-}
-
-function KpiTile({  index,
-  reduceMotion,
-  label,
-  icon,
-  value,
-  sub,
-  href,
-}: {
-  index: number;
-  reduceMotion: boolean;
-  label: string;
-  icon: React.ReactNode;
-  value: number;
-  sub: string;
-  href: string;
-}) {
-  return (
-    <motion.div
-      initial={reduceMotion ? false : { opacity: 0, y: 16 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.45, delay: 0.04 * index, ease: EASE }}
-    >
-      <Link
-        href={href}
-        className="block rounded-[1.4rem] bg-ink/[0.045] hover:bg-ink/[0.07] transition-colors p-5 h-full"
-      >
-        <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-ink/50 flex items-center gap-1.5">
-          <span className="text-brand">{icon}</span> {label}
-        </p>
-        <p className="text-3xl font-semibold tracking-tight tabular-nums text-ink mt-2">
-          <NumberTicker value={value} />
-        </p>
-        <p className="text-xs text-ink/50 mt-1.5 truncate">{sub}</p>
-      </Link>
-    </motion.div>
   );
 }

@@ -1,133 +1,124 @@
 import { IncomingMessage } from "../types/message";
 import { WorkflowRegistry } from "./workflow.registry";
-import { ConversationStore } from "../services/store/conversation.store";
-import { ConversationState } from "../types/conversationState";
-import { LlmService } from "../services/llm.service";
+import type { ConversationStore } from "../services/store/conversation.store";
+import { activeKey } from "../services/store/sql.conversation.store";
+import type { LlmService } from "../services/llm.service";
 import { Intent } from "../types/intent";
 import { ChannelSender } from "../types/channel";
 import { MessageRouter } from "../services/message.router";
-import { getBusinessCapabilities } from "../services/business-capabilities";
+import type { getBusinessCapabilities } from "../services/business-capabilities";
+import { replies } from "../templets/replies";
 
-/**
- * WorkflowEngine — the central message dispatcher.
- *
- * Routing, module gating, menu buttons and help text all come from the
- * WorkflowRegistry (which reads handler metadata). This class owns only the
- * processing pipeline, so new flows never require changes here:
- * 1. If a conversation is already in-progress → resume it (no LLM needed)
- * 2. Map menu button IDs to intents via the registry
- * 3. Try the fast keyword MessageRouter (no API call)
- * 4. Fall back to LLM intent classification for ambiguous messages
- */
 export class WorkflowEngine {
   private readonly router = new MessageRouter();
-
   constructor(
-    private conversationStore: ConversationStore,
-    private llmService: LlmService,
+    private store: ConversationStore,
+    private llm: Pick<LlmService, "parseIntent">,
     private registry: WorkflowRegistry,
+    private capabilities: (
+      userId: string,
+    ) => ReturnType<typeof getBusinessCapabilities>,
   ) {}
 
-  // ─── Main entry ─────────────────────────────────────────────────────────────
-
   async process(message: IncomingMessage, whatsapp: ChannelSender) {
-    const key = this.conversationKey(message);
-    const state = await this.conversationStore.get(key);
-
-    // ── 1. Resume in-progress conversation ──
-    if (state) {
-      return this.resumeConversation(message, state, whatsapp);
-    }
-
-    // ── 2. Menu button shortcuts (interactive button_reply) ──
-    if (message.messageType === "interactive" || message.messageType === "button") {
-      const intent = this.registry.resolveButton(message.interactiveId ?? "");
-      if (intent) {
-        return this.dispatchIntent(intent, message, whatsapp, null);
-      }
-    }
-
-    // ── 3. Fast keyword router ──
-    const keywordResult = this.router.route(message.text);
-
-    if (keywordResult && keywordResult.confidence >= 0.85) {
-      console.log(
-        `[Engine] Keyword route: ${keywordResult.intent} (${(keywordResult.confidence * 100).toFixed(0)}%)`
-      );
-      return this.dispatchIntent(keywordResult.intent, message, whatsapp, null);
-    }
-
-    // ── 4. LLM classification for ambiguous messages ──
-    console.log(`[Engine] Invoking LLM for: "${message.text.slice(0, 60)}"`);
-    const llm = await this.llmService.parseIntent(message.text);
-
-    console.log(`[Engine] LLM intent: ${llm.intent} (${(llm.confidence * 100).toFixed(0)}%)`);
-    return this.dispatchIntent(llm.intent, message, whatsapp, llm);
-  }
-
-  // ─── Dispatch ────────────────────────────────────────────────────────────────
-
-  private async dispatchIntent(
-    intent: Intent,
-    message: IncomingMessage,
-    whatsapp: ChannelSender,
-    llm: any,
-  ) {
-    const caps = await getBusinessCapabilities(message.userId);
-
-    // Module gate: don't run flows the business hasn't enabled.
-    const module = this.registry.moduleFor(intent);
-    if (module && !caps.enabledModules.has(module)) {
-      return whatsapp.sendTextMessage(
-        `Sorry, ${caps.businessName} doesn't offer that right now. Type *help* to see what I can help with! 😊`,
-      );
-    }
-
-    const handler = this.registry.get(intent);
-    if (!handler) {
-      return whatsapp.sendTextMessage(
-        `Sorry, I can't handle that yet. Type *help* to see what I can do!`
-      );
-    }
-
+    const key = activeKey(message.customerId);
+    const state = await this.store.get(key);
+    const { enabled, businessName } = await this.capabilities(message.userId);
     const menu = this.registry
       .menuEntries()
-      .filter((entry) => caps.enabledModules.has(entry.module));
-
-    return handler.start({
-      message,
-      llm,
-      whatsapp,
-      menu,
-      businessName: caps.businessName,
-    });
-  }
-
-  // ─── Resume ─────────────────────────────────────────────────────────────────
-
-  private async resumeConversation(
-    message: IncomingMessage,
-    state: ConversationState,
-    whatsapp: ChannelSender,
-  ) {
-    const handler = this.registry.get(state.intent);
-
-    if (!handler) {
-      await this.conversationStore.delete(this.conversationKey(message));
-      await whatsapp.sendTextMessage(
-        "Your previous session couldn't be resumed. Please start again."
+      .filter((entry) =>
+        enabled.has(this.registry.resolveButton(entry.buttonId)!),
       );
-      return;
+    // Interactive confirmations are valid only for the revision that issued them.
+    if (
+      message.interactiveId &&
+      /^(CONFIRM_|CANCEL_|CHANGE_ADDRESS)/.test(message.interactiveId)
+    ) {
+      const [action, revision] = message.interactiveId.split(":");
+      if (
+        !state?.revision ||
+        revision !== state.revision ||
+        message.interactiveId !== action + ":" + revision
+      )
+        return whatsapp.sendTextMessage(replies.stale);
+      message = { ...message, interactiveId: action };
+    }
+    const ctx = { message, whatsapp, menu, businessName };
+    const button = this.registry.resolveButton(message.interactiveId ?? "");
+    const route = message.interactiveId
+      ? undefined
+      : this.router.route(message.text);
+    const direct =
+      button ?? (route && route.confidence >= 0.85 ? route.intent : undefined);
+    const text = message.text.trim().toLowerCase();
+    if (direct === Intent.GREETING || direct === Intent.HELP) {
+      return this.registry.get(direct)!.start(ctx);
+    }
+    if (state && !message.interactiveId && text === "cancel") {
+      await this.store.delete(key);
+      return whatsapp.sendTextMessage(replies.cancelled);
+    }
+    if (direct && this.registry.moduleFor(direct) && !enabled.has(direct))
+      return whatsapp.sendTextMessage(
+        this.registry.get(direct) ? replies.unavailable : replies.unsupported,
+      );
+
+    if (state) {
+      if (
+        !enabled.has(state.intent) ||
+        (state.data.userId && state.data.userId !== message.userId)
+      )
+        return whatsapp.sendTextMessage(replies.unavailable);
+      if (
+        button ||
+        (direct && this.registry.moduleFor(direct) && direct !== state.intent)
+      )
+        return whatsapp.sendTextMessage(replies.continue);
+      if (
+        message.interactiveId &&
+        ![
+          "WAITING_PRODUCT_SELECTION",
+          "WAITING_SERVICE_SELECTION",
+          "WAITING_STAFF_SELECTION",
+          "WAITING_LOCATION_CHOICE",
+          "WAITING_CONFIRMATION",
+          "WAITING_ADDRESS_CONFIRMATION",
+          "WAITING_ORDER_CONFIRMATION",
+        ].includes(state.step) &&
+        !(
+          message.interactiveId === "FLOW_RESPONSE" &&
+          state.data.metadata?.usingWhatsAppFlow
+        )
+      )
+        return whatsapp.sendTextMessage(replies.stale);
+      const handler = this.registry.get(state.intent);
+      if (!handler) return whatsapp.sendTextMessage(replies.stale);
+      return handler.resume({ ...ctx, state });
     }
 
-    return handler.resume({ message, state, whatsapp });
-  }
-
-  // ─── Helpers ────────────────────────────────────────────────────────────────
-
-  private conversationKey(message: IncomingMessage) {
-    // Channel-scoped: the same numeric id space never collides across
-    // WhatsApp (wa_id) and Instagram (IGSID).
-    return `${message.channel ?? "WHATSAPP"}:${message.phoneNumberId}:${message.customerWaId}`;
+    if (message.interactiveId && !button)
+      return whatsapp.sendTextMessage(replies.stale);
+    const llm =
+      !direct && enabled.size
+        ? await this.llm.parseIntent(message.text)
+        : undefined;
+    const intent =
+      direct ?? (llm && llm.confidence >= 0.85 ? llm.intent : Intent.UNKNOWN);
+    if (this.registry.moduleFor(intent) && !enabled.has(intent))
+      return whatsapp.sendTextMessage(replies.unavailable);
+    const handler = this.registry.get(intent);
+    if (!handler) return whatsapp.sendTextMessage(replies.unsupported);
+    // Model guesses may suggest a menu, never collect customer data on their own.
+    if (llm && this.registry.moduleFor(intent)) {
+      return this.registry
+        .get(Intent.HELP)!
+        .start({
+          ...ctx,
+          menu: menu.filter(
+            (entry) => this.registry.resolveButton(entry.buttonId) === intent,
+          ),
+        });
+    }
+    return handler.start({ ...ctx, llm });
   }
 }

@@ -11,9 +11,10 @@ export class FlowRepository extends BaseRepository {
     });
   }
 
-  async findPublishedFlowByNumberId(phoneNumberId: string) {
+  async findPublishedFlowByNumberId(phoneNumberId: string, userId: string) {
     return this.prisma.flow.findFirst({
       where: {
+        userId,
         user: {
           whatsappIntegrations: {
             phoneNumberId,

@@ -75,15 +75,7 @@ export default function SettingsPage() {
   const [tab, setTab] = useState<TabId>("profile");
 
   return (
-    <div className="relative p-6 max-w-4xl mx-auto space-y-6">
-      {!reduceMotion && (
-        <motion.div
-          aria-hidden
-          className="pointer-events-none absolute -top-24 right-0 size-72 rounded-full bg-brand/10 blur-[110px]"
-          animate={{ x: [0, -20, 0], y: [0, 20, 0] }}
-          transition={{ duration: 14, repeat: Infinity, ease: "easeInOut" }}
-        />
-      )}
+    <div className="sp-settings relative p-6 max-w-5xl mx-auto space-y-6">
 
       <motion.div
         initial={reduceMotion ? false : { opacity: 0, y: 16 }}
@@ -98,12 +90,12 @@ export default function SettingsPage() {
           Settings
         </h1>
         <p className="text-[15px] text-ink/55 mt-2 leading-relaxed">
-          Your profile, business details, hours and alerts — all in one place.
+          Manage your business details, opening hours and notifications.
         </p>
       </motion.div>
 
-      {/* Tab bar */}
-      <div className="relative flex p-1 rounded-full bg-ink/[0.05] w-fit max-w-full overflow-x-auto">
+      <div className="sp-settings-body">
+      <div className="sp-settings-nav">
         {TABS.map((t) => (
           <button
             key={t.id}
@@ -150,6 +142,7 @@ export default function SettingsPage() {
             {tab === "danger" && <DangerPanel />}
           </motion.div>
         </AnimatePresence>
+      </div>
       </div>
     </div>
   );

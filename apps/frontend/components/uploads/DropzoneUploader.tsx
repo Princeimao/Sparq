@@ -67,6 +67,7 @@ export function DropzoneUploader({
   purpose,
   value,
   onChange,
+  onUploadingChange,
   multiple = false,
   maxFiles = 6,
   maxSizeMB = 8,
@@ -76,6 +77,7 @@ export function DropzoneUploader({
   purpose: UploadPurpose;
   value: string[];
   onChange: (urls: string[]) => void;
+  onUploadingChange?: (busy: boolean) => void;
   multiple?: boolean;
   maxFiles?: number;
   maxSizeMB?: number;
@@ -118,6 +120,7 @@ export function DropzoneUploader({
     async (tileId: string, file: File): Promise<string | null> => {
       const ctrl = new AbortController();
       aborters.current.set(tileId, ctrl);
+      onUploadingChange?.(true);
       try {
         const url = await uploadImage(
           purpose,
@@ -139,13 +142,15 @@ export function DropzoneUploader({
         return null;
       } finally {
         aborters.current.delete(tileId);
+        if (!aborters.current.size) onUploadingChange?.(false);
       }
     },
-    [purpose, patchTile],
+    [purpose, patchTile, onUploadingChange],
   );
 
   const acceptFiles = useCallback(
     (incoming: FileList | File[]) => {
+      if (!multiple && aborters.current.size) return;
       const list = [...incoming];
       const room = multiple ? Math.max(0, maxFiles - value.length) : 1;
       if (list.length > room) {
@@ -242,6 +247,7 @@ export function DropzoneUploader({
           dragging ? "bg-brand/[0.08]" : "bg-ink/[0.04] hover:bg-ink/[0.07]",
         )}
         aria-label="Upload images"
+        data-dragging={dragging}
       >
         <motion.span
           animate={reduceMotion ? undefined : dragging ? { y: -4, scale: 1.1 } : { y: 0, scale: 1 }}

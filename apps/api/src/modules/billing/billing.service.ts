@@ -67,7 +67,10 @@ export async function getOrCreateDbSubscription(userId: string) {
   });
   if (existing) return existing;
   const { start, end } = defaultPeriod();
-  return prisma.subscription.create({
+  // Concurrent first visits must converge on the same subscription without
+  // overwriting a plan activated by another request in the meantime.
+  await prisma.subscription.createMany({
+    skipDuplicates: true,
     data: {
       userId,
       plan: "FREE",
@@ -81,6 +84,7 @@ export async function getOrCreateDbSubscription(userId: string) {
       startedAt: start,
     },
   });
+  return prisma.subscription.findUniqueOrThrow({ where: { userId } });
 }
 
 export async function getCurrentSubscription(userId: string) {

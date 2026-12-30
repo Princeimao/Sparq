@@ -12,6 +12,7 @@ import {
   formatINR,
   getPayments,
   getPlans,
+  getUsage,
   getSubscription,
   isCheckoutResult,
   openRazorpayCheckout,
@@ -32,6 +33,15 @@ export default function SubscriptionPage() {
   );
 }
 
+function fetchBilling() {
+  return Promise.all([
+    getPlans(),
+    getSubscription(),
+    getPayments(10).catch(() => [] as Payment[]),
+    getUsage().catch(() => null),
+  ]);
+}
+
 function SubscriptionInner() {
   const searchParams = useSearchParams();
   const confirmAction = useConfirm();
@@ -39,9 +49,8 @@ function SubscriptionInner() {
   // ALL HOOKS MUST BE CALLED AT THE TOP BEFORE ANY EARLY RETURNS
   const reduceMotion = useReducedMotion();
 
-  const [billingCycle, setBillingCycle] = useState<"monthly" | "yearly">(
-    "yearly",
-  );
+  const [billingCycle, setBillingCycle] = useState<"monthly" | "yearly">("yearly");
+  const [usage, setUsage] = useState<Awaited<ReturnType<typeof getUsage>> | null>(null);
   const [plans, setPlans] = useState<Plan[]>([]);
   const [subscription, setSubscription] = useState<Subscription | null>(null);
   const [payments, setPayments] = useState<Payment[]>([]);
@@ -49,29 +58,37 @@ function SubscriptionInner() {
   const [acting, setActing] = useState<string | null>(null);
 
   // Plan preselected during signup onboarding (?plan=GROWTH).
-  const requestedPlan = (["FREE", "GROWTH", "PRO"] as const).find(
-    (p) => p === searchParams.get("plan"),
+  const requestedPlan = (["FREE", "GROWTH", "PRO"] as const).find((p) => p === searchParams.get("plan"));
+
+  const interval: BillingInterval = billingCycle === "yearly" ? "YEARLY" : "MONTHLY";
+
+  const applyBilling = useCallback(
+    ([plans, sub, payments, usage]: Awaited<ReturnType<typeof fetchBilling>>) => {
+      setPlans(plans);
+      setSubscription(sub);
+      setPayments(payments);
+      setUsage(usage);
+    },
+    [],
   );
-
-  const interval: BillingInterval =
-    billingCycle === "yearly" ? "YEARLY" : "MONTHLY";
-
-  const refresh = useCallback(async () => {
-    const [fetchedPlans, fetchedSub, fetchedPayments] = await Promise.all([
-      getPlans(),
-      getSubscription(),
-      getPayments(10).catch(() => [] as Payment[]),
-    ]);
-    setPlans(fetchedPlans);
-    setSubscription(fetchedSub);
-    setPayments(fetchedPayments);
-  }, []);
+  const refresh = () => fetchBilling().then(applyBilling);
 
   useEffect(() => {
-    refresh()
-      .catch(() => toast.error("Failed to load billing information"))
-      .finally(() => setLoading(false));
-  }, [refresh]);
+    let current = true;
+    fetchBilling()
+      .then((data) => {
+        if (current) applyBilling(data);
+      })
+      .catch(() => {
+        if (current) toast.error("Failed to load billing information");
+      })
+      .finally(() => {
+        if (current) setLoading(false);
+      });
+    return () => {
+      current = false;
+    };
+  }, [applyBilling]);
 
   // Scroll a plan chosen during onboarding into view.
   useEffect(() => {
@@ -83,9 +100,7 @@ function SubscriptionInner() {
   }, [loading, requestedPlan]);
 
   const completeCheckout = async (plan: Plan, planId: PlanId) => {
-    const isChange =
-      subscription != null &&
-      !(subscription.plan === "FREE" && planId !== "FREE");
+    const isChange = subscription != null && !(subscription.plan === "FREE" && planId !== "FREE");
     const result = isChange
       ? await changePlan(planId, interval)
       : await startSubscription(planId as Exclude<PlanId, "FREE">, interval);
@@ -121,10 +136,17 @@ function SubscriptionInner() {
   };
 
   const handleSelectPlan = async (plan: Plan) => {
+    if (subscription && subscription.plan === plan.id && subscription.interval === interval) return;
     if (
-      subscription &&
-      subscription.plan === plan.id &&
-      subscription.interval === interval
+      acting ||
+      !(await confirmAction({
+        title: `Switch to ${plan.name}?`,
+        body:
+          plan.id === "FREE"
+            ? "Paid features end at the close of this period."
+            : `${formatINR(interval === "YEARLY" ? plan.yearlyBilledPaise : plan.monthlyPricePaise)} billed ${interval.toLowerCase()}. Continue to payment?`,
+        confirmLabel: "Continue",
+      }))
     )
       return;
     setActing(plan.id);
@@ -132,14 +154,15 @@ function SubscriptionInner() {
       if (plan.id === "FREE") {
         const res = await changePlan("FREE", interval);
         setSubscription(res.subscription);
+        setActing(null);
         toast.success("Downgraded to Free. Takes effect at period end.");
       } else {
         await completeCheckout(plan, plan.id);
       }
     } catch (error: unknown) {
       const message =
-        (error as { response?: { data?: { error?: string } } })?.response?.data
-          ?.error ?? "Could not update subscription";
+        (error as { response?: { data?: { error?: string } } })?.response?.data?.error ??
+        "Could not update subscription";
       toast.error(message);
       setActing(null);
     }
@@ -173,22 +196,13 @@ function SubscriptionInner() {
     );
   }
 
+  const currentLimits = plans.find((p) => p.id === subscription?.plan)?.limits;
   const currentPlanName = subscription?.plan ?? "FREE";
-  const isActive =
-    subscription?.status === "ACTIVE" || subscription?.status === "PENDING";
+  const isActive = subscription?.status === "ACTIVE" || subscription?.status === "PENDING";
   const EASE = [0.22, 1, 0.36, 1] as const;
 
   return (
     <div className="relative p-6 max-w-6xl mx-auto space-y-9">
-      {!reduceMotion && (
-        <motion.div
-          aria-hidden
-          className="pointer-events-none absolute -top-24 right-0 size-72 rounded-full bg-brand/10 blur-[110px]"
-          animate={{ x: [0, -20, 0], y: [0, 20, 0] }}
-          transition={{ duration: 14, repeat: Infinity, ease: "easeInOut" }}
-        />
-      )}
-
       <motion.div
         initial={reduceMotion ? false : { opacity: 0, y: 16 }}
         animate={{ opacity: 1, y: 0 }}
@@ -196,15 +210,9 @@ function SubscriptionInner() {
         className="relative flex flex-col md:flex-row md:items-end justify-between gap-4"
       >
         <div>
-          <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-brand">
-            Billing
-          </p>
-          <h1 className="text-4xl font-semibold tracking-[-0.03em] text-ink mt-1">
-            Subscription
-          </h1>
-          <p className="text-[15px] text-ink/55 mt-2">
-            Your plan, billing cycle and invoice history.
-          </p>
+          <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-brand">Billing</p>
+          <h1 className="text-4xl font-semibold tracking-[-0.03em] text-ink mt-1">Subscription</h1>
+          <p className="text-[15px] text-ink/55 mt-2">Your plan, billing cycle and invoice history.</p>
         </div>
         <div className="flex p-1 rounded-full bg-ink/[0.05] w-fit">
           {(["monthly", "yearly"] as const).map((cycle) => (
@@ -213,9 +221,7 @@ function SubscriptionInner() {
               onClick={() => setBillingCycle(cycle)}
               aria-pressed={billingCycle === cycle}
               className={`relative px-4 py-2 rounded-full text-xs font-medium transition-colors ${
-                billingCycle === cycle
-                  ? "text-white"
-                  : "text-ink/55 hover:text-ink"
+                billingCycle === cycle ? "text-white" : "text-ink/55 hover:text-ink"
               }`}
             >
               {billingCycle === cycle && (
@@ -230,9 +236,7 @@ function SubscriptionInner() {
                 {cycle === "yearly" && (
                   <span
                     className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full ${
-                      billingCycle === "yearly"
-                        ? "bg-brand text-white"
-                        : "bg-brand/15 text-brand-deep"
+                      billingCycle === "yearly" ? "bg-brand text-white" : "bg-brand/15 text-brand-deep"
                     }`}
                   >
                     −20%
@@ -255,13 +259,11 @@ function SubscriptionInner() {
           <Zap className="size-5 text-brand" aria-hidden />
         </span>
         <div className="min-w-0">
-          <p className="font-semibold tracking-tight text-lg leading-tight">
-            {currentPlanName} plan
-          </p>
+          <p className="font-semibold tracking-tight text-lg leading-tight">{currentPlanName} plan</p>
           <p className="text-[13px] text-white/60 mt-0.5">
             {subscription?.cancelAtPeriodEnd
               ? `Cancels at period end (${new Date(subscription.currentPeriodEnd).toLocaleDateString()}).`
-              : subscription?.currentPeriodEnd
+              : subscription?.plan !== "FREE" && subscription?.currentPeriodEnd
                 ? `Next billing date ${new Date(subscription.currentPeriodEnd).toLocaleDateString()}.`
                 : "You are on the Free plan."}
           </p>
@@ -269,34 +271,61 @@ function SubscriptionInner() {
         <div className="flex items-center gap-2.5 ml-auto">
           <span
             className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ${
-              isActive
-                ? "bg-brand/20 text-emerald-300"
-                : "bg-white/10 text-white/70"
+              isActive ? "bg-brand/20 text-emerald-300" : "bg-white/10 text-white/70"
             }`}
           >
-            <span
-              className={`size-1.5 rounded-full ${isActive ? "bg-emerald-400" : "bg-white/40"}`}
-            />
+            <span className={`size-1.5 rounded-full ${isActive ? "bg-emerald-400" : "bg-white/40"}`} />
             {subscription?.status ?? "FREE"}
           </span>
-          {subscription &&
-            subscription.plan !== "FREE" &&
-            !subscription.cancelAtPeriodEnd && (
-              <button
-                onClick={handleCancel}
-                disabled={acting === "cancel"}
-                className="h-9 inline-flex items-center rounded-full px-4 text-xs font-medium text-white/70 hover:text-white hover:bg-white/10 transition-colors disabled:opacity-50"
-              >
-                {acting === "cancel" ? (
-                  <Loader2 className="size-3.5 animate-spin" />
-                ) : (
-                  "Cancel plan"
-                )}
-              </button>
-            )}
+          {subscription && subscription.plan !== "FREE" && !subscription.cancelAtPeriodEnd && (
+            <button
+              onClick={handleCancel}
+              disabled={!!acting}
+              className="h-9 inline-flex items-center rounded-full px-4 text-xs font-medium text-white/70 hover:text-white hover:bg-white/10 transition-colors disabled:opacity-50"
+            >
+              {acting === "cancel" ? <Loader2 className="size-3.5 animate-spin" /> : "Cancel plan"}
+            </button>
+          )}
         </div>
       </motion.div>
 
+      {usage && currentLimits && (
+        <section className="studio-panel">
+          <h2>Plan usage</h2>
+          <p>
+            Outgoing messages since{" "}
+            {new Date(usage.start).toLocaleDateString(undefined, { timeZone: "UTC" })} UTC and current
+            products and services.
+          </p>
+          <div className="grid sm:grid-cols-2 gap-6">
+            {(
+              [
+                ["Messages", usage.messages, currentLimits.monthlyMessages],
+                ["Catalog items", usage.catalog, currentLimits.maxCatalogItems],
+              ] as const
+            ).map(([title, count, limit]) => (
+              <div key={title}>
+                <div className="flex justify-between mb-3">
+                  <strong>{title}</strong>
+                  <span>
+                    {count.toLocaleString()} / {limit < 0 ? "Unlimited" : limit.toLocaleString()}
+                  </span>
+                </div>
+                {limit > 0 && (
+                  <div className="h-2 bg-stone-100 rounded-full overflow-hidden">
+                    <motion.div
+                      initial={{ scaleX: 0 }}
+                      animate={{ scaleX: Math.min(1, count / limit) }}
+                      transition={{ type: "spring", damping: 22 }}
+                      className="origin-left bg-brand h-full rounded-full"
+                    />
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
       {/* Plans */}
       <div className="relative space-y-4">
         <h2 className="text-[11px] font-semibold uppercase tracking-[0.16em] text-ink/50 px-1">
@@ -309,9 +338,7 @@ function SubscriptionInner() {
               (plan.id === "FREE" || subscription.interval === interval);
             const highlighted = requestedPlan === plan.id && !isCurrent;
             const displayPaise =
-              billingCycle === "yearly"
-                ? plan.yearlyPricePaisePerMonth
-                : plan.monthlyPricePaise;
+              billingCycle === "yearly" ? plan.yearlyPricePaisePerMonth : plan.monthlyPricePaise;
 
             return (
               <motion.div
@@ -343,9 +370,7 @@ function SubscriptionInner() {
                 >
                   {plan.name}
                 </p>
-                <p
-                  className={`text-xs mt-0.5 min-h-8 ${isCurrent ? "text-white/60" : "text-ink/50"}`}
-                >
+                <p className={`text-xs mt-0.5 min-h-8 ${isCurrent ? "text-white/60" : "text-ink/50"}`}>
                   {plan.description}
                 </p>
                 <div className="pt-3 flex items-baseline gap-1.5">
@@ -354,24 +379,18 @@ function SubscriptionInner() {
                       key={billingCycle}
                       initial={reduceMotion ? false : { opacity: 0, y: 8 }}
                       animate={{ opacity: 1, y: 0 }}
-                      exit={
-                        reduceMotion ? { opacity: 0 } : { opacity: 0, y: -8 }
-                      }
+                      exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -8 }}
                       transition={{ duration: 0.2 }}
                       className={`text-4xl font-semibold tracking-tight tabular-nums ${isCurrent ? "text-white" : "text-ink"}`}
                     >
                       {formatINR(displayPaise)}
                     </motion.span>
                   </AnimatePresence>
-                  <span
-                    className={`text-xs ${isCurrent ? "text-white/55" : "text-ink/45"}`}
-                  >
+                  <span className={`text-xs ${isCurrent ? "text-white/55" : "text-ink/45"}`}>
                     / month
                   </span>
                 </div>
-                <p
-                  className={`text-[11px] mt-1 h-4 ${isCurrent ? "text-white/50" : "text-ink/40"}`}
-                >
+                <p className={`text-[11px] mt-1 h-4 ${isCurrent ? "text-white/50" : "text-ink/40"}`}>
                   {billingCycle === "yearly" && plan.yearlyBilledPaise > 0
                     ? `Billed ${formatINR(plan.yearlyBilledPaise)} annually`
                     : ""}
@@ -385,11 +404,7 @@ function SubscriptionInner() {
                       >
                         <Check className="size-3" strokeWidth={3} />
                       </span>
-                      <span
-                        className={isCurrent ? "text-white/80" : "text-ink/70"}
-                      >
-                        {feat}
-                      </span>
+                      <span className={isCurrent ? "text-white/80" : "text-ink/70"}>{feat}</span>
                     </li>
                   ))}
                 </ul>
@@ -397,7 +412,7 @@ function SubscriptionInner() {
                 <motion.button
                   whileTap={isCurrent ? undefined : { scale: 0.98 }}
                   onClick={() => handleSelectPlan(plan)}
-                  disabled={isCurrent || acting === plan.id}
+                  disabled={isCurrent || !!acting}
                   className={`mt-6 h-11 w-full inline-flex items-center justify-center rounded-full text-sm font-medium transition-colors ${
                     isCurrent
                       ? "bg-white/10 text-white/60 cursor-default"
@@ -426,9 +441,7 @@ function SubscriptionInner() {
         {payments.length === 0 ? (
           <div className="rounded-[1.6rem] bg-ink/[0.045] py-10 text-center">
             <p className="text-sm text-ink/50">No payments recorded yet</p>
-            <p className="text-xs text-ink/35 mt-1">
-              Receipts appear here after your first payment.
-            </p>
+            <p className="text-xs text-ink/35 mt-1">Receipts appear here after your first payment.</p>
           </div>
         ) : (
           <motion.div
@@ -447,9 +460,7 @@ function SubscriptionInner() {
                     <ShieldCheck className="size-4" />
                   </span>
                   <div className="min-w-0">
-                    <p className="text-[13px] font-semibold text-ink truncate">
-                      {payment.id}
-                    </p>
+                    <p className="text-[13px] font-semibold text-ink truncate">{payment.id}</p>
                     <p className="text-[11px] text-ink/45">
                       {new Date(payment.createdAt).toLocaleDateString()}
                       {payment.method ? ` · ${payment.method}` : ""}
@@ -464,7 +475,28 @@ function SubscriptionInner() {
                     {payment.status}
                   </span>
                   <button
-                    aria-label="Download invoice"
+                    aria-label="Download payment record"
+                    title="Download payment record"
+                    onClick={() => {
+                      const file = new Blob(
+                        [
+                          [
+                            "Sparq payment record",
+                            payment.id,
+                            new Date(payment.paidAt ?? payment.createdAt).toISOString(),
+                            formatINR(payment.amount),
+                            payment.status,
+                            payment.method,
+                          ].join("\n"),
+                        ],
+                        { type: "text/plain" },
+                      );
+                      const link = document.createElement("a");
+                      link.href = URL.createObjectURL(file);
+                      link.download = "payment-" + payment.id + ".txt";
+                      link.click();
+                      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+                    }}
                     className="p-2 rounded-full text-ink/50 hover:text-ink hover:bg-ink/10 transition-colors"
                   >
                     <Download className="size-3.5" />

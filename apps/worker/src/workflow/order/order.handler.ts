@@ -1,3 +1,5 @@
+import { activeKey } from "../../services/store/sql.conversation.store";
+import { replies } from "../../templets/replies";
 import { CustomerRepository } from "../../repository/customer.repository";
 import { ProductRepository } from "../../repository/product.repository";
 import { OrderRepository } from "../../repository/order.repository";
@@ -5,7 +7,11 @@ import { FlowRepository } from "../../repository/flow.repository";
 import { ConversationStore } from "../../services/store/conversation.store";
 import { PaymentIntegrationManager } from "../../services/integrations";
 import { FlowFallbackService } from "../../services/flow.fallback.service";
-import { BusinessModule, MenuEntry, WorkflowHandler } from "../../types/handler";
+import {
+  BusinessModule,
+  MenuEntry,
+  WorkflowHandler,
+} from "../../types/handler";
 import { WorkflowContext } from "../../types/workflowContext";
 import { Intent } from "../../types/intent";
 import { OrderStep } from "./order.state";
@@ -19,7 +25,7 @@ export class OrderHandler implements WorkflowHandler {
   readonly menu: MenuEntry = {
     buttonId: "MENU_ORDER",
     module: "products",
-    emoji: "🛒",
+    emoji: "",
     title: "Order Products",
     hint: "order anything from our catalog",
     textHint: "Type *order* to buy something",
@@ -36,19 +42,20 @@ export class OrderHandler implements WorkflowHandler {
   // ─── Entry Point ───────────────────────────────────────────────────────────
 
   async start(ctx: WorkflowContext): Promise<void> {
-    const query = ctx.llm?.entities.productQuery;
+    const query = ctx.message.interactiveId
+      ? undefined
+      : /^(?:please )?(?:buy|order|purchase) (?:an? )?(.+?) *[.!?]*$/i.exec(
+          ctx.message.text.trim(),
+        )?.[1];
 
-    console.log(query);
     if (!query) {
-      await ctx.whatsapp.sendTextMessage(
-        "What product would you like to order? Just tell me the name! 🛒",
-      );
+      await ctx.whatsapp.sendTextMessage(replies.product);
       // Save state so next message triggers product search
       await this.conversationStore.set(this.key(ctx), {
         flowId: "ORDER",
         intent: Intent.ORDER_PRODUCT,
         step: WorkflowStep.WAITING_SELECTION,
-        data: {},
+        data: { userId: ctx.message.userId },
         expiresAt: Date.now() + TTL,
       });
       return;
@@ -92,15 +99,20 @@ export class OrderHandler implements WorkflowHandler {
     query: string,
   ): Promise<void> {
     const products = await this.productRepository.search(
-      ctx.message.phoneNumberId,
+      ctx.message.userId,
       query,
     );
 
     if (products.length === 0) {
-      await ctx.whatsapp.sendTextMessage(
-        `Sorry, I couldn't find any products matching "${query}". Try a different name or browse what's available.`,
-      );
-      await this.conversationStore.delete(this.key(ctx));
+      if (!ctx.state)
+        await this.conversationStore.set(this.key(ctx), {
+          flowId: "ORDER",
+          intent: Intent.ORDER_PRODUCT,
+          step: WorkflowStep.WAITING_SELECTION,
+          data: { userId: ctx.message.userId },
+          expiresAt: Date.now() + TTL,
+        });
+      await ctx.whatsapp.sendTextMessage(replies.noProduct);
       return;
     }
 
@@ -110,6 +122,7 @@ export class OrderHandler implements WorkflowHandler {
       intent: Intent.ORDER_PRODUCT,
       step: OrderStep.WAITING_PRODUCT_SELECTION,
       data: {
+        userId: ctx.message.userId,
         productIds: products.map((p: any) => p.id),
       },
       expiresAt: Date.now() + TTL,
@@ -120,8 +133,8 @@ export class OrderHandler implements WorkflowHandler {
       const p = products[0]!;
       await ctx.whatsapp.sendInteractiveButtons({
         to: ctx.message.customerWaId,
-        bodyText: `*${p.name}*\n${p.description ?? ""}\n\n💰 Price: ₹${p.price}`,
-        headerText: "Found a match!",
+        bodyText: `*${p.name}*\n${p.description ?? ""}\n\nPrice: ₹${p.price}`,
+        headerText: "Product details",
         footerText: "Tap below to order",
         buttons: [
           { type: "reply", reply: { id: p.id, title: "Order Now" } },
@@ -132,7 +145,7 @@ export class OrderHandler implements WorkflowHandler {
       // Multiple products – show as interactive list
       await ctx.whatsapp.sendInteractiveListMessage({
         to: ctx.message.customerWaId,
-        header: { type: "text", text: "🛒 Products Found" },
+        header: { type: "text", text: "Products Found" },
         body: `Here are products matching "${query}". Tap to select one:`,
         button: "View Products",
         sections: [
@@ -156,15 +169,23 @@ export class OrderHandler implements WorkflowHandler {
   private async handleProductSelected(ctx: WorkflowContext): Promise<void> {
     const selectedId = ctx.message.interactiveId;
 
-    if (!selectedId || selectedId === "CANCEL") {
+    if (
+      selectedId !== "CANCEL" &&
+      (!selectedId || !ctx.state?.data.productIds?.includes(selectedId))
+    ) {
+      await ctx.whatsapp.sendTextMessage(replies.stale);
+      return;
+    }
+    if (selectedId === "CANCEL") {
       await this.conversationStore.delete(this.key(ctx));
-      await ctx.whatsapp.sendTextMessage(
-        "No problem! Let me know if you need anything. 😊",
-      );
+      await ctx.whatsapp.sendTextMessage("Request cancelled.");
       return;
     }
 
-    const product = await this.productRepository.findById(selectedId);
+    const product = await this.productRepository.findById(
+      selectedId,
+      ctx.message.userId,
+    );
     if (!product) {
       await ctx.whatsapp.sendTextMessage(
         "That product is no longer available. Please try again.",
@@ -174,10 +195,9 @@ export class OrderHandler implements WorkflowHandler {
     }
 
     // Look up customer in the DB, linked to this WhatsApp account
-    const customer = await this.customerRepository.findByPhone(
-      ctx.message.customerWaId,
-      ctx.message.phoneNumberId,
-      ctx.message.channel ?? "WHATSAPP",
+    const customer = await this.customerRepository.findById(
+      ctx.message.customerId,
+      ctx.message.userId,
     );
 
     if (customer) {
@@ -202,6 +222,7 @@ export class OrderHandler implements WorkflowHandler {
           step: OrderStep.WAITING_ADDRESS_CONFIRMATION,
           data: {
             selectedProductId: selectedId,
+            quotedPrice: product.price,
             customerId: customer.id,
             addressId: primaryAddress.id,
             userId: ctx.message.userId,
@@ -211,17 +232,23 @@ export class OrderHandler implements WorkflowHandler {
 
         await ctx.whatsapp.sendInteractiveButtons({
           to: ctx.message.customerWaId,
-          bodyText: `Great choice! 🎉\n\nShip to:\n📍 ${addressText}`,
+          bodyText: `Delivery address:\n${addressText}`,
           headerText: `You selected: ${product.name}`,
           footerText: `Total: ₹${product.price}`,
           buttons: [
             {
               type: "reply",
-              reply: { id: "CONFIRM_ADDRESS", title: "Yes, deliver here" },
+              reply: {
+                id: `CONFIRM_ADDRESS:${this.conversationStore.revision}`,
+                title: "Yes, deliver here",
+              },
             },
             {
               type: "reply",
-              reply: { id: "CHANGE_ADDRESS", title: "Use different address" },
+              reply: {
+                id: `CHANGE_ADDRESS:${this.conversationStore.revision}`,
+                title: "Change address",
+              },
             },
           ],
         });
@@ -230,7 +257,12 @@ export class OrderHandler implements WorkflowHandler {
     }
 
     // Unknown customer or no address → check for a published WhatsApp Flow
-    await this.startCustomerOnboarding(ctx, selectedId, product.name);
+    await this.startCustomerOnboarding(
+      ctx,
+      selectedId,
+      product.name,
+      product.price,
+    );
   }
 
   // ─── New Customer Onboarding ────────────────────────────────────────────────
@@ -239,22 +271,27 @@ export class OrderHandler implements WorkflowHandler {
     ctx: WorkflowContext,
     selectedProductId: string,
     productName: string,
+    quotedPrice: number,
   ): Promise<void> {
     const fallbackService = new FlowFallbackService();
 
     // Check if the SaaS user has created a published WhatsApp Flow
-    const flow = await this.flowRepository.findPublishedFlowByNumberId(
-      ctx.message.phoneNumberId,
-    );
+    const flow =
+      ctx.message.channel === "INSTAGRAM"
+        ? null
+        : await this.flowRepository.findPublishedFlowByNumberId(
+            ctx.message.phoneNumberId,
+            ctx.message.userId,
+          );
 
     let sentFlowSuccessfully = false;
 
     if (flow && flow.whatsappSchema) {
       try {
-        // Attempt to send native Meta WhatsApp Flow
+        const flowToken = crypto.randomUUID();
         await ctx.whatsapp.sendWhatsAppFlow({
           flowId: (flow.whatsappSchema as any).flowId,
-          flowToken: `order_${selectedProductId}_${Date.now()}`,
+          flowToken,
           headerText: "Complete your order",
           bodyText: `Please fill details to complete your order of *${productName}*.`,
           cta: "Fill Details",
@@ -266,15 +303,19 @@ export class OrderHandler implements WorkflowHandler {
           step: OrderStep.WAITING_CUSTOMER_DETAILS,
           data: {
             selectedProductId,
+            quotedPrice,
             userId: ctx.message.userId,
-            metadata: { usingWhatsAppFlow: true, flowId: flow.id },
+            metadata: { usingWhatsAppFlow: true, flowId: flow.id, flowToken },
           },
           expiresAt: Date.now() + TTL,
         });
 
         sentFlowSuccessfully = true;
       } catch (err) {
-        console.warn("[OrderHandler] WhatsApp native flow failed (likely phone restriction). Falling back to sequential text message flow.", err);
+        console.warn(
+          "[OrderHandler] WhatsApp native flow failed (likely phone restriction). Falling back to sequential text message flow.",
+          err,
+        );
         sentFlowSuccessfully = false;
       }
     }
@@ -293,8 +334,16 @@ export class OrderHandler implements WorkflowHandler {
       if (fields.length === 0) {
         fields = [
           { id: "name", label: "What is your full name?", required: true },
-          { id: "phone", label: "Your phone number (with country code)?", required: true },
-          { id: "address_line1", label: "Street address (line 1)?", required: true },
+          {
+            id: "phone",
+            label: "Your phone number (with country code)?",
+            required: true,
+          },
+          {
+            id: "address_line1",
+            label: "Street address (line 1)?",
+            required: true,
+          },
           { id: "city", label: "City?", required: true },
           { id: "state", label: "State?", required: true },
           { id: "pincode", label: "Pincode / ZIP?", required: true },
@@ -307,6 +356,7 @@ export class OrderHandler implements WorkflowHandler {
         step: OrderStep.WAITING_CUSTOMER_DETAILS,
         data: {
           selectedProductId,
+          quotedPrice,
           userId: ctx.message.userId,
           detailFields: fields,
           detailIndex: 0,
@@ -329,12 +379,7 @@ export class OrderHandler implements WorkflowHandler {
     const data = ctx.state!.data;
 
     if (reply === "CONFIRM_ADDRESS" || reply === "yes") {
-      await this.createOrderAndSendPayment(ctx, {
-        customerId: data.customerId!,
-        addressId: data.addressId!,
-        productId: data.selectedProductId!,
-        userId: data.userId!,
-      });
+      await this.createOrderAndSendPayment(ctx);
     } else if (reply === "CHANGE_ADDRESS") {
       // Collect new address sequentially
       const fields: Array<{ id: string; label: string; required?: boolean }> = [
@@ -365,7 +410,7 @@ export class OrderHandler implements WorkflowHandler {
       await ctx.whatsapp.sendTextMessage(fields[0]!.label);
     } else {
       await ctx.whatsapp.sendTextMessage(
-        "Please tap one of the buttons — 'Yes, deliver here' or 'Use different address'.",
+        "Please tap one of the buttons — 'Yes, deliver here' or 'Change address'.",
       );
     }
   }
@@ -381,14 +426,34 @@ export class OrderHandler implements WorkflowHandler {
     const collected = data.collectedDetails ?? {};
     const currentField = fields[index];
 
-    if (!currentField) {
-      // All fields collected – proceed
-      await this.finalizeAfterDetailCollection(ctx, collected, data);
+    if (data.metadata?.usingWhatsAppFlow) {
+      try {
+        const parsed = JSON.parse(ctx.message.text);
+        const response =
+          typeof parsed === "string" ? JSON.parse(parsed) : parsed;
+        if (
+          ctx.message.interactiveId !== "FLOW_RESPONSE" ||
+          response.flow_token !== data.metadata.flowToken
+        )
+          throw new Error("Invalid flow token");
+        for (const key of ["address_line1", "city", "state", "pincode"]) {
+          if (typeof response[key] !== "string")
+            throw new Error("Incomplete form");
+          collected[key] = response[key].trim();
+        }
+      } catch {
+        await ctx.whatsapp.sendTextMessage(
+          "Please complete the latest delivery form or type cancel.",
+        );
+        return;
+      }
+    } else if (!currentField) {
+      await ctx.whatsapp.sendTextMessage(replies.stale);
       return;
     }
 
     // Save the answer to the current field
-    collected[currentField.id] = ctx.message.text.trim();
+    if (currentField) collected[currentField.id] = ctx.message.text.trim();
     const nextIndex = index + 1;
     const nextField = fields[nextIndex];
 
@@ -405,176 +470,98 @@ export class OrderHandler implements WorkflowHandler {
       });
       await ctx.whatsapp.sendTextMessage(nextField.label);
     } else {
-      // All done
+      if (
+        !collected.address_line1 ||
+        !collected.city ||
+        !collected.state ||
+        !collected.pincode
+      ) {
+        await ctx.whatsapp.sendTextMessage(
+          "A complete delivery address is required. Type cancel to restart.",
+        );
+        return;
+      }
       await this.conversationStore.set(this.key(ctx), {
         ...ctx.state!,
+        step: OrderStep.WAITING_ORDER_CONFIRMATION,
         data: {
           ...data,
+          customerId: ctx.message.customerId,
           detailIndex: nextIndex,
           collectedDetails: collected,
         },
         expiresAt: Date.now() + TTL,
       });
-      await this.finalizeAfterDetailCollection(ctx, collected, data);
-    }
-  }
-
-  private async finalizeAfterDetailCollection(
-    ctx: WorkflowContext,
-    collected: Record<string, string>,
-    data: Record<string, any>,
-  ): Promise<void> {
-    const isChangingAddress = data.changingAddress;
-
-    if (isChangingAddress) {
-      // Create/update address and place order
-      const customer = await this.customerRepository.findById(data.customerId!);
-      if (!customer) {
-        await ctx.whatsapp.sendTextMessage("Customer profile not found.");
-        await this.conversationStore.delete(this.key(ctx));
-        return;
-      }
-
-      const address = await this.customerRepository.createAddress(customer.id, {
-        line1: collected["address_line1"]!,
-        city: collected["city"]!,
-        state: collected["state"]!,
-        pincode: collected["pincode"]!,
-      });
-
-      await this.createOrderAndSendPayment(ctx, {
-        customerId: customer.id,
-        addressId: address.id,
-        productId: data.selectedProductId!,
-        userId: data.userId!,
-      });
-    } else {
-      // New customer – create profile + address then place order
-      const customer = await this.customerRepository.findOrCreate({
-        phone: ctx.message.customerWaId,
-        name: collected["name"] ?? ctx.message.customerName,
-        phoneNumberId: ctx.message.phoneNumberId,
-        userId: data.userId!,
-        channel: ctx.message.channel ?? "WHATSAPP",
-      });
-
-      const address = await this.customerRepository.createAddress(customer.id, {
-        line1: collected["address_line1"]!,
-        city: collected["city"]!,
-        state: collected["state"]!,
-        pincode: collected["pincode"]!,
-      });
-
-      await this.createOrderAndSendPayment(ctx, {
-        customerId: customer.id,
-        addressId: address.id,
-        productId: data.selectedProductId!,
-        userId: data.userId!,
+      await ctx.whatsapp.sendInteractiveButtons({
+        to: ctx.message.customerWaId,
+        bodyText: `Order total: ₹${data.quotedPrice}\nConfirm delivery to ${collected.address_line1}, ${collected.city}, ${collected.state}, ${collected.pincode}?`,
+        buttons: [
+          {
+            type: "reply",
+            reply: {
+              id: `CONFIRM_ORDER:${this.conversationStore.revision}`,
+              title: "Confirm order",
+            },
+          },
+          {
+            type: "reply",
+            reply: {
+              id: `CANCEL_ORDER:${this.conversationStore.revision}`,
+              title: "Cancel",
+            },
+          },
+        ],
       });
     }
   }
 
-  // ─── Order Confirmation ─────────────────────────────────────────────────────
-
-  private async handleOrderConfirmation(ctx: WorkflowContext): Promise<void> {
-    const reply = (ctx.message.interactiveId ?? ctx.message.text).toLowerCase();
-
-    if (reply === "CONFIRM_ORDER" || reply === "yes" || reply === "confirm") {
-      const data = ctx.state!.data;
-      await this.createOrderAndSendPayment(ctx, {
-        customerId: data.customerId!,
-        addressId: data.addressId!,
-        productId: data.selectedProductId!,
-        userId: data.userId!,
-      });
-    } else {
+  private async handleOrderConfirmation(ctx: WorkflowContext) {
+    const reply =
+      ctx.message.interactiveId ?? ctx.message.text.trim().toLowerCase();
+    if (["CONFIRM_ORDER", "yes", "confirm"].includes(reply))
+      return this.createOrderAndSendPayment(ctx);
+    if (["no", "CANCEL_ORDER"].includes(reply)) {
       await this.conversationStore.delete(this.key(ctx));
-      await ctx.whatsapp.sendTextMessage(
-        "Order cancelled. Let me know if there's anything else I can help with! 😊",
-      );
-    }
+      await ctx.whatsapp.sendTextMessage(replies.cancelled);
+    } else await ctx.whatsapp.sendTextMessage(replies.confirm);
   }
 
-  // ─── Create Order + Payment ─────────────────────────────────────────────────
-
-  private async createOrderAndSendPayment(
-    ctx: WorkflowContext,
-    params: {
-      customerId: string;
-      addressId: string;
-      productId: string;
-      userId: string;
-    },
-  ): Promise<void> {
-    const product = await this.productRepository.findById(params.productId);
-    if (!product) {
+  private async createOrderAndSendPayment(ctx: WorkflowContext) {
+    const order = await this.orderRepository.createChecked(
+      ctx.message,
+      ctx.state!,
+    );
+    if (!order) {
       await ctx.whatsapp.sendTextMessage(
-        "That product is no longer available. Sorry!",
+        "The product or price has changed. Type cancel, then select the product again.",
       );
-      await this.conversationStore.delete(this.key(ctx));
       return;
     }
-
-    // Create the order in DB
-    const order = await this.orderRepository.create({
-      productName: product.name,
-      amount: product.price,
-      currency: "INR",
-      status: "PENDING",
-      customer: { connect: { id: params.customerId } },
-      user: { connect: { id: params.userId } },
-      shippingAddress: { connect: { id: params.addressId } },
-    });
-
+    let payment = replies.payment;
     try {
-      // Try to get the active payment provider (Stripe / Razorpay / etc.)
       const provider = await PaymentIntegrationManager.getActiveProvider(
-        params.userId,
+        order.userId,
       );
-
-      const paymentLink = await provider.createPaymentLink({
-        amount: Math.round(product.price * 100), // convert to paise/cents
+      const link = await provider.createPaymentLink({
+        amount: Math.round(order.amount! * 100),
         currency: "INR",
-        productName: product.name,
+        productName: order.productName,
         customerPhone: ctx.message.customerWaId,
+        idempotencyKey: order.id,
       });
-
-      // Update order with payment link
-      await this.orderRepository.updatePaymentLink(order.id, paymentLink.url);
-
-      await ctx.whatsapp.sendTextMessage(
-        `✅ *Order Confirmed!*\n\n` +
-          `📦 Product: ${product.name}\n` +
-          `💰 Amount: ₹${product.price}\n` +
-          `🆔 Order ID: ${order.id.slice(0, 8).toUpperCase()}\n\n` +
-          `Complete your payment here:\n💳 ${paymentLink.url}\n\n` +
-          `We'll ship once the payment is received!`,
-      );
-    } catch (paymentError) {
-      console.warn("[OrderHandler] Payment provider error:", paymentError);
-
-      // Fallback receipt without payment link
-      await ctx.whatsapp.sendTextMessage(
-        `✅ *Order Received!*\n\n` +
-          `📦 Product: ${product.name}\n` +
-          `💰 Amount: ₹${product.price}\n` +
-          `🆔 Order ID: ${order.id.slice(0, 8).toUpperCase()}\n\n` +
-          `Our team will contact you to arrange payment and delivery. Thank you! 🙏`,
-      );
+      await this.orderRepository.updatePaymentLink(order.id, link.url);
+      payment = `Complete your payment here: ${link.url}`;
+    } catch {
+      console.warn("Payment link unavailable for order", order.id);
     }
-
-    await this.conversationStore.delete(this.key(ctx));
+    await ctx.whatsapp.sendTextMessage(
+      `Order received\nProduct: ${order.productName}\nAmount: ₹${order.amount}\nOrder ID: ${order.id}\n\n${payment}`,
+    );
   }
 
   // ─── Helpers ────────────────────────────────────────────────────────────────
 
   private key(ctx: WorkflowContext) {
-    return `${ctx.message.phoneNumberId}:${ctx.message.customerWaId}`;
-  }
-
-  private askForCategory(ctx: WorkflowContext) {
-    return ctx.whatsapp.sendTextMessage(
-      "What product would you like to order? Type the product name and I'll search for it! 🛒",
-    );
+    return activeKey(ctx.message.customerId);
   }
 }

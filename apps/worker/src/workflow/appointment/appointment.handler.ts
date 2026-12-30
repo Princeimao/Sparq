@@ -1,16 +1,18 @@
+import { activeKey } from "../../services/store/sql.conversation.store";
+import { replies } from "../../templets/replies";
 import { ServiceRepository } from "../../repository/service.repository";
 import { BookingRepository } from "../../repository/booking.repository";
 import { ResourceRepository } from "../../repository/resource.repository";
 import { CustomerRepository } from "../../repository/customer.repository";
 import { FlowRepository } from "../../repository/flow.repository";
 import { ConversationStore } from "../../services/store/conversation.store";
-import {
-  AllocationError,
-  allocate,
-  type Allocatable,
-} from "@sparq/booking";
+import { AllocationError, allocate, type Allocatable } from "@sparq/booking";
 import { loadSnapshots } from "../../services/availability-snapshot";
-import { BusinessModule, MenuEntry, WorkflowHandler } from "../../types/handler";
+import {
+  BusinessModule,
+  MenuEntry,
+  WorkflowHandler,
+} from "../../types/handler";
 import { WorkflowContext } from "../../types/workflowContext";
 import { WorkflowData } from "../../types/workflowData";
 import { Intent } from "../../types/intent";
@@ -24,7 +26,7 @@ export class AppointmentHandler implements WorkflowHandler {
   readonly menu: MenuEntry = {
     buttonId: "MENU_BOOK",
     module: "bookings",
-    emoji: "📅",
+    emoji: "",
     title: "Book Appointment",
     hint: "schedule a service or consultation",
     textHint: "Type *book* to schedule an appointment",
@@ -42,17 +44,24 @@ export class AppointmentHandler implements WorkflowHandler {
   // ─── Entry Point ───────────────────────────────────────────────────────────
 
   async start(ctx: WorkflowContext): Promise<void> {
-    const serviceQuery = ctx.llm?.entities.serviceQuery;
+    const requested = ctx.message.interactiveId
+      ? undefined
+      : /^(?:please )?(?:book|schedule)(?: me)? (?:an? )?(.+?) *[.!?]*$/i.exec(
+          ctx.message.text.trim(),
+        )?.[1];
+    const serviceQuery =
+      requested &&
+      !/^(?:appointment|service|for |today|tomorrow)/i.test(requested)
+        ? requested
+        : undefined;
 
     const services = await this.serviceRepository.search(
-      ctx.message.phoneNumberId,
+      ctx.message.userId,
       serviceQuery ?? "",
     );
 
     if (services.length === 0) {
-      await ctx.whatsapp.sendTextMessage(
-        "Sorry, I couldn't find any available services right now. Please contact us directly to book an appointment.",
-      );
+      await ctx.whatsapp.sendTextMessage(replies.noService);
       return;
     }
 
@@ -71,8 +80,8 @@ export class AppointmentHandler implements WorkflowHandler {
       const s = services[0]!;
       await ctx.whatsapp.sendInteractiveButtons({
         to: ctx.message.customerWaId,
-        headerText: "📅 Book Appointment",
-        bodyText: `*${s.name}*\n${s.description ?? ""}\n\n⏱ Duration: ${s.duration} mins${s.price ? `\n💰 Price: ₹${s.price}` : ""}`,
+        headerText: "Book Appointment",
+        bodyText: `*${s.name}*\n${s.description ?? ""}\n\nDuration: ${s.duration} mins${s.price ? `\nPrice: ₹${s.price}` : ""}`,
         footerText: "Would you like to book this?",
         buttons: [
           { type: "reply", reply: { id: s.id, title: "Book This" } },
@@ -82,7 +91,7 @@ export class AppointmentHandler implements WorkflowHandler {
     } else {
       await ctx.whatsapp.sendInteractiveListMessage({
         to: ctx.message.customerWaId,
-        header: { type: "text", text: "📅 Book Appointment" },
+        header: { type: "text", text: "Book Appointment" },
         body: "Choose a service to book:",
         button: "View Services",
         sections: [
@@ -132,13 +141,23 @@ export class AppointmentHandler implements WorkflowHandler {
   private async handleServiceSelected(ctx: WorkflowContext): Promise<void> {
     const serviceId = ctx.message.interactiveId ?? "";
 
-    if (!serviceId || serviceId === "CANCEL") {
+    if (
+      serviceId !== "CANCEL" &&
+      !ctx.state?.data.serviceIds?.includes(serviceId)
+    ) {
+      await ctx.whatsapp.sendTextMessage(replies.stale);
+      return;
+    }
+    if (serviceId === "CANCEL") {
       await this.conversationStore.delete(this.key(ctx));
-      await ctx.whatsapp.sendTextMessage("No problem! Let me know if you need anything. 😊");
+      await ctx.whatsapp.sendTextMessage("Request cancelled. ");
       return;
     }
 
-    const service = await this.serviceRepository.findBookingConfig(serviceId);
+    const service = await this.serviceRepository.findBookingConfig(
+      serviceId,
+      ctx.message.userId,
+    );
     if (!service || service.userId !== ctx.message.userId) {
       await ctx.whatsapp.sendTextMessage(
         "That service is no longer available. Please try again.",
@@ -160,7 +179,10 @@ export class AppointmentHandler implements WorkflowHandler {
     // CUSTOMER_CHOICE with more than one eligible provider → choice UI.
     // One eligible provider → auto-select (no pointless choice screen).
     // SINGLE / AUTO / BUSINESS_ASSIGN → the system allocates later.
-    if (service.assignmentMode === "CUSTOMER_CHOICE" && eligibleStaff.length > 1) {
+    if (
+      service.assignmentMode === "CUSTOMER_CHOICE" &&
+      eligibleStaff.length > 1
+    ) {
       await this.conversationStore.set(this.key(ctx), {
         ...ctx.state!,
         step: AppointmentStep.WAITING_STAFF_SELECTION,
@@ -169,7 +191,7 @@ export class AppointmentHandler implements WorkflowHandler {
       });
       await ctx.whatsapp.sendInteractiveListMessage({
         to: ctx.message.customerWaId,
-        header: { type: "text", text: `🧑‍💼 ${service.name}` },
+        header: { type: "text", text: `${service.name}` },
         body: "Choose your preferred specialist:",
         button: "View Staff",
         sections: [
@@ -193,15 +215,23 @@ export class AppointmentHandler implements WorkflowHandler {
   private async handleStaffSelected(ctx: WorkflowContext): Promise<void> {
     const staffId = ctx.message.interactiveId ?? "";
 
-    if (!staffId || staffId === "CANCEL") {
+    if (
+      staffId !== "CANCEL" &&
+      !ctx.state?.data.eligibleStaffIds?.includes(staffId)
+    ) {
+      await ctx.whatsapp.sendTextMessage(replies.stale);
+      return;
+    }
+    if (staffId === "CANCEL") {
       await this.conversationStore.delete(this.key(ctx));
-      await ctx.whatsapp.sendTextMessage("No problem! Let me know if you need anything. 😊");
+      await ctx.whatsapp.sendTextMessage("Request cancelled. ");
       return;
     }
 
     const data = ctx.state!.data;
     const service = await this.serviceRepository.findByIdWithStaff(
       data.selectedServiceId!,
+      ctx.message.userId,
     );
     const valid = service?.staff.some((s) => s.id === staffId);
     if (!service || !valid) {
@@ -238,11 +268,11 @@ export class AppointmentHandler implements WorkflowHandler {
       });
       await ctx.whatsapp.sendInteractiveButtons({
         to: ctx.message.customerWaId,
-        headerText: "📍 Where?",
+        headerText: "Where?",
         bodyText: "Would you like the service at our place or yours?",
         buttons: [
-          { type: "reply", reply: { id: "LOC_BUSINESS", title: "🏠 At your place" } },
-          { type: "reply", reply: { id: "LOC_HOME", title: "🏢 Visit us" } },
+          { type: "reply", reply: { id: "LOC_BUSINESS", title: "Visit us" } },
+          { type: "reply", reply: { id: "LOC_HOME", title: "Home visit" } },
         ],
       });
       return;
@@ -253,24 +283,26 @@ export class AppointmentHandler implements WorkflowHandler {
       step: AppointmentStep.WAITING_DATE,
       data: {
         ...data,
-        locationChoice: locationMode === "AT_CUSTOMER" ? "AT_CUSTOMER" : "AT_BUSINESS",
+        locationChoice:
+          locationMode === "AT_CUSTOMER" ? "AT_CUSTOMER" : "AT_BUSINESS",
       },
       expiresAt: Date.now() + TTL,
     });
 
-    await ctx.whatsapp.sendTextMessage(
-      locationMode === "AT_CUSTOMER"
-        ? "Great! 🏠 We'll come to you.\n\nWhat date works? (e.g., *August 5* or *2026-08-05*)"
-        : "Great choice! 📅\n\nWhat date would you like? (e.g., *August 5* or *2026-08-05*)",
-    );
+    await ctx.whatsapp.sendTextMessage(replies.date);
   }
 
   private async handleLocationChoice(ctx: WorkflowContext): Promise<void> {
-    const choice = ctx.message.interactiveId ?? ctx.message.text.trim().toLowerCase();
+    const choice =
+      ctx.message.interactiveId ?? ctx.message.text.trim().toLowerCase();
     const data = ctx.state!.data;
 
     let locationChoice: "AT_BUSINESS" | "AT_CUSTOMER" | undefined;
-    if (choice === "LOC_HOME" || choice.includes("home") || choice.includes("my place")) {
+    if (
+      choice === "LOC_HOME" ||
+      choice.includes("home") ||
+      choice.includes("my place")
+    ) {
       locationChoice = "AT_CUSTOMER";
     } else if (
       choice === "LOC_BUSINESS" ||
@@ -296,11 +328,7 @@ export class AppointmentHandler implements WorkflowHandler {
       expiresAt: Date.now() + TTL,
     });
 
-    await ctx.whatsapp.sendTextMessage(
-      locationChoice === "AT_CUSTOMER"
-        ? "Perfect — a home visit! 🏠\n\nWhat date works? (e.g., *August 5* or *2026-08-05*)"
-        : "Perfect — we'll see you here! 🏢\n\nWhat date works? (e.g., *August 5* or *2026-08-05*)",
-    );
+    await ctx.whatsapp.sendTextMessage(replies.date);
   }
 
   // ─── Date Provided ─────────────────────────────────────────────────────────
@@ -321,9 +349,7 @@ export class AppointmentHandler implements WorkflowHandler {
       expiresAt: Date.now() + TTL,
     });
 
-    await ctx.whatsapp.sendTextMessage(
-      `Got it — *${dateText}* ✅\n\nWhat time works for you? (e.g., *10:00 AM* or *14:30*)`,
-    );
+    await ctx.whatsapp.sendTextMessage(replies.time);
   }
 
   // ─── Time Provided ─────────────────────────────────────────────────────────
@@ -353,7 +379,7 @@ export class AppointmentHandler implements WorkflowHandler {
       {
         id: "line1",
         label:
-          "Where should we come? 🏠\nPlease share your full street address (house no, street, area).",
+          "Where should we come? \nPlease share your full street address (house no, street, area).",
         required: true,
       },
       { id: "city", label: "Which city?", required: true },
@@ -369,8 +395,7 @@ export class AppointmentHandler implements WorkflowHandler {
     const value = answer.trim();
     if (id === "line1" && value.length < 5)
       return "Please share a complete street address (at least 5 characters).";
-    if (id === "city" && value.length < 2)
-      return "Please share a valid city.";
+    if (id === "city" && value.length < 2) return "Please share a valid city.";
     if (id === "pincode" && !/^[1-9][0-9]{5}$/.test(value))
       return "Please share a valid 6-digit pincode.";
     return null;
@@ -401,7 +426,9 @@ export class AppointmentHandler implements WorkflowHandler {
     const data = ctx.state!.data;
     const fields = data.detailFields ?? [];
     const index = data.detailIndex ?? 0;
-    const visitAddress: Record<string, string> = { ...(data.visitAddress ?? {}) };
+    const visitAddress: Record<string, string> = {
+      ...(data.visitAddress ?? {}),
+    };
     const currentField = fields[index];
 
     if (!currentField) {
@@ -453,10 +480,9 @@ export class AppointmentHandler implements WorkflowHandler {
     const meta = (data.metadata ?? {}) as Record<string, any>;
 
     // Check for existing customer record
-    const customer = await this.customerRepository.findByPhone(
-      ctx.message.customerWaId,
-      ctx.message.phoneNumberId,
-      ctx.message.channel ?? "WHATSAPP",
+    const customer = await this.customerRepository.findById(
+      ctx.message.customerId,
+      ctx.message.userId,
     );
 
     if (customer) {
@@ -469,11 +495,23 @@ export class AppointmentHandler implements WorkflowHandler {
       });
       await ctx.whatsapp.sendInteractiveButtons({
         to: ctx.message.customerWaId,
-        headerText: "📋 Confirm Appointment",
+        headerText: "Confirm Appointment",
         bodyText: this.confirmationSummary(name, data, meta),
         buttons: [
-          { type: "reply", reply: { id: "CONFIRM_APPT", title: "Yes, confirm!" } },
-          { type: "reply", reply: { id: "CANCEL_APPT", title: "Cancel" } },
+          {
+            type: "reply",
+            reply: {
+              id: `CONFIRM_APPT:${this.conversationStore.revision}`,
+              title: "Confirm",
+            },
+          },
+          {
+            type: "reply",
+            reply: {
+              id: `CANCEL_APPT:${this.conversationStore.revision}`,
+              title: "Cancel",
+            },
+          },
         ],
       });
       return;
@@ -487,7 +525,10 @@ export class AppointmentHandler implements WorkflowHandler {
         ...data,
         detailFields: [
           { id: "name", label: "What is your full name?", required: true },
-          { id: "email", label: "Your email address? (optional — type 'skip' to skip)" },
+          {
+            id: "email",
+            label: "Your email address? (optional — type 'skip' to skip)",
+          },
         ],
         detailIndex: 0,
         collectedDetails: {},
@@ -495,9 +536,7 @@ export class AppointmentHandler implements WorkflowHandler {
       expiresAt: Date.now() + TTL,
     });
 
-    await ctx.whatsapp.sendTextMessage(
-      `Almost there! I just need a couple of details.\n\nWhat is your full name?`,
-    );
+    await ctx.whatsapp.sendTextMessage("Please enter your full name.");
   }
 
   private confirmationSummary(
@@ -515,10 +554,10 @@ export class AppointmentHandler implements WorkflowHandler {
       const addrText = [addr?.line1, addr?.city, addr?.pincode]
         .filter(Boolean)
         .join(", ");
-      lines.push(`*Where:* Home visit 🏠`);
+      lines.push(`*Where:* Home visit `);
       if (addrText) lines.push(`*Visit address:* ${addrText}`);
     } else {
-      lines.push(`*Where:* At our place 🏢`);
+      lines.push(`*Where:* At our place `);
     }
     lines.push(``, `Shall I confirm this booking?`);
     return lines.join("\n");
@@ -575,11 +614,23 @@ export class AppointmentHandler implements WorkflowHandler {
 
     await ctx.whatsapp.sendInteractiveButtons({
       to: ctx.message.customerWaId,
-      headerText: "📋 Confirm Appointment",
+      headerText: "Confirm Appointment",
       bodyText: this.confirmationSummary(name, data, meta),
       buttons: [
-        { type: "reply", reply: { id: "CONFIRM_APPT", title: "Yes, confirm!" } },
-        { type: "reply", reply: { id: "CANCEL_APPT", title: "Cancel" } },
+        {
+          type: "reply",
+          reply: {
+            id: `CONFIRM_APPT:${this.conversationStore.revision}`,
+            title: "Confirm",
+          },
+        },
+        {
+          type: "reply",
+          reply: {
+            id: `CANCEL_APPT:${this.conversationStore.revision}`,
+            title: "Cancel",
+          },
+        },
       ],
     });
   }
@@ -589,10 +640,23 @@ export class AppointmentHandler implements WorkflowHandler {
   private async handleConfirmation(ctx: WorkflowContext): Promise<void> {
     const reply = ctx.message.interactiveId ?? ctx.message.text.toLowerCase();
 
+    if (
+      ![
+        "CONFIRM_APPT",
+        "CANCEL_APPT",
+        "yes",
+        "confirm",
+        "no",
+        "cancel",
+      ].includes(reply)
+    ) {
+      await ctx.whatsapp.sendTextMessage(replies.confirm);
+      return;
+    }
     if (reply !== "CONFIRM_APPT" && reply !== "yes" && reply !== "confirm") {
       await this.conversationStore.delete(this.key(ctx));
       await ctx.whatsapp.sendTextMessage(
-        "Appointment cancelled. Feel free to book again anytime! 😊",
+        "Appointment cancelled. Feel free to book again anytime!",
       );
       return;
     }
@@ -602,10 +666,9 @@ export class AppointmentHandler implements WorkflowHandler {
     const collected = data.collectedDetails ?? {};
 
     // Ensure customer exists
-    let customer = await this.customerRepository.findByPhone(
-      ctx.message.customerWaId,
-      ctx.message.phoneNumberId,
-      ctx.message.channel ?? "WHATSAPP",
+    let customer = await this.customerRepository.findById(
+      ctx.message.customerId,
+      ctx.message.userId,
     );
 
     if (!customer) {
@@ -631,6 +694,7 @@ export class AppointmentHandler implements WorkflowHandler {
 
     const config = await this.serviceRepository.findBookingConfig(
       data.selectedServiceId!,
+      ctx.message.userId,
     );
     // Tenant check: the interactive id is client-controlled — the service
     // must belong to this business.
@@ -644,20 +708,20 @@ export class AppointmentHandler implements WorkflowHandler {
     const durationMinutes = config.duration;
     const endTime = new Date(startTime.getTime() + durationMinutes * 60000);
 
-    // Persist a home-visit address as its own record (labelled "Visit") and
-    // link it — saved addresses are never silently reused for visits.
-    let visitAddressId: string | undefined;
-    const collectedAddr = (data.visitAddress ?? {}) as Record<string, string>;
-    if (data.locationChoice === "AT_CUSTOMER" && collectedAddr["line1"]) {
-      const saved = await this.customerRepository.createAddress(customer.id, {
-        line1: collectedAddr["line1"]!,
-        city: collectedAddr["city"] ?? "",
-        state: "",
-        pincode: collectedAddr["pincode"] ?? "",
-        country: "India",
-      });
-      visitAddressId = saved.id;
-    }
+    const address = data.visitAddress;
+    const visitAddress =
+      data.locationChoice === "AT_CUSTOMER" && address?.line1
+        ? {
+            create: {
+              customer: { connect: { id: customer.id } },
+              line1: address.line1,
+              city: address.city ?? "",
+              state: "",
+              pincode: address.pincode ?? "",
+              country: "India",
+            },
+          }
+        : undefined;
 
     // ── Allocate providers + rooms via the shared engine ──
     const userId = data.userId!;
@@ -674,7 +738,12 @@ export class AppointmentHandler implements WorkflowHandler {
       isActive: l.resource.isActive,
     }));
     const ownerIds = [...staffCands, ...resourceCands].map((c) => c.id);
-    const { hours, timeOffs, busy, timeZone: tz } = await loadSnapshots(
+    const {
+      hours,
+      timeOffs,
+      busy,
+      timeZone: tz,
+    } = await loadSnapshots(
       userId,
       ownerIds,
       startTime,
@@ -690,8 +759,10 @@ export class AppointmentHandler implements WorkflowHandler {
       minLeadMinutes: config.minLeadMinutes,
       maxAdvanceDays: config.maxAdvanceDays,
       requiresPartySize: config.requiresPartySize,
-      assignmentMode: config.assignmentMode as "CUSTOMER_CHOICE" | "BUSINESS_ASSIGN" | "AUTO" | "SINGLE",
-      locationMode: config.locationMode as "AT_BUSINESS" | "AT_CUSTOMER" | "BOTH",
+      assignmentMode: config.assignmentMode as
+        "CUSTOMER_CHOICE" | "BUSINESS_ASSIGN" | "AUTO" | "SINGLE",
+      locationMode: config.locationMode as
+        "AT_BUSINESS" | "AT_CUSTOMER" | "BOTH",
     };
 
     let staffIds: string[] = [];
@@ -706,8 +777,12 @@ export class AppointmentHandler implements WorkflowHandler {
           end: endTime,
           choiceId: data.selectedStaffId,
           candidates: staffCands,
-          hours: hours.filter((h) => staffCands.some((c) => c.id === h.ownerId)),
-          timeOffs: timeOffs.filter((t) => staffCands.some((c) => c.id === t.ownerId)),
+          hours: hours.filter((h) =>
+            staffCands.some((c) => c.id === h.ownerId),
+          ),
+          timeOffs: timeOffs.filter((t) =>
+            staffCands.some((c) => c.id === t.ownerId),
+          ),
           busy: busy.filter((b) => staffCands.some((c) => c.id === b.ownerId)),
           timeZone: tz,
         });
@@ -720,9 +795,15 @@ export class AppointmentHandler implements WorkflowHandler {
           start: startTime,
           end: endTime,
           candidates: resourceCands,
-          hours: hours.filter((h) => resourceCands.some((c) => c.id === h.ownerId)),
-          timeOffs: timeOffs.filter((t) => resourceCands.some((c) => c.id === t.ownerId)),
-          busy: busy.filter((b) => resourceCands.some((c) => c.id === b.ownerId)),
+          hours: hours.filter((h) =>
+            resourceCands.some((c) => c.id === h.ownerId),
+          ),
+          timeOffs: timeOffs.filter((t) =>
+            resourceCands.some((c) => c.id === t.ownerId),
+          ),
+          busy: busy.filter((b) =>
+            resourceCands.some((c) => c.id === b.ownerId),
+          ),
           timeZone: tz,
         });
         resourceIds = roomAlloc.resourceIds;
@@ -747,7 +828,7 @@ export class AppointmentHandler implements WorkflowHandler {
 
     try {
       await this.bookingRepository.createChecked(
-        `booking:${config.id}:${startTime.toISOString().slice(0, 10)}`,
+        ctx.state!,
         {
           customer: { connect: { id: customer.id } },
           customerName: customer.name ?? ctx.message.customerName,
@@ -757,16 +838,17 @@ export class AppointmentHandler implements WorkflowHandler {
           endTime,
           notes: data.notes,
           locationMode: (data.locationChoice ?? "AT_BUSINESS") as never,
-          visitAddress: visitAddressId
-            ? { connect: { id: visitAddressId } }
-            : undefined,
+          visitAddress,
           service: { connect: { id: data.selectedServiceId! } },
           user: { connect: { id: data.userId! } },
           source: "WHATSAPP",
           allocations: {
             create: [
               ...staffIds.map((staffId) => ({ staffId, role: "PRIMARY" })),
-              ...resourceIds.map((resourceId) => ({ resourceId, role: "ROOM" })),
+              ...resourceIds.map((resourceId) => ({
+                resourceId,
+                role: "ROOM",
+              })),
             ],
           },
         },
@@ -779,9 +861,7 @@ export class AppointmentHandler implements WorkflowHandler {
       );
     } catch (err) {
       if (err instanceof Error && err.message === "SLOT_TAKEN") {
-        await ctx.whatsapp.sendTextMessage(
-          "Sorry, that slot was just taken 😕 Please try another date or time — type *book* to start again.",
-        );
+        await ctx.whatsapp.sendTextMessage(replies.slot);
         await this.conversationStore.delete(this.key(ctx));
         return;
       }
@@ -790,24 +870,22 @@ export class AppointmentHandler implements WorkflowHandler {
 
     const whereLine =
       data.locationChoice === "AT_CUSTOMER"
-        ? `🏠 Home visit — our specialist will come to you\n`
+        ? `Home visit — our specialist will come to you\n`
         : ``;
 
     await ctx.whatsapp.sendTextMessage(
-      `🎉 *Appointment Confirmed!*\n\n` +
-        `📅 Date: ${meta["appointmentDate"]}\n` +
-        `⏰ Time: ${meta["appointmentTime"]}\n` +
-        `⏱ Duration: ${config.duration} mins\n` +
+      `*Appointment request received*\n\n` +
+        `Date: ${meta["appointmentDate"]}\n` +
+        `Time: ${meta["appointmentTime"]}\n` +
+        `Duration: ${config.duration} mins\n` +
         whereLine +
-        `\nWe look forward to seeing you! 😊\nIf you need to reschedule, feel free to reach out.`,
+        `\nYour request is pending confirmation.`,
     );
-
-    await this.conversationStore.delete(this.key(ctx));
   }
 
   // ─── Helpers ────────────────────────────────────────────────────────────────
 
   private key(ctx: WorkflowContext) {
-    return `${ctx.message.phoneNumberId}:${ctx.message.customerWaId}`;
+    return activeKey(ctx.message.customerId);
   }
 }

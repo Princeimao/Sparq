@@ -23,9 +23,9 @@ export class CustomerRepository extends BaseRepository {
     });
   }
 
-  async findById(id: string) {
+  async findById(id: string, userId: string) {
     return this.prisma.customer.findUnique({
-      where: { id },
+      where: { id, userId },
     });
   }
 

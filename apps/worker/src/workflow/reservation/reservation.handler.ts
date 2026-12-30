@@ -1,3 +1,5 @@
+import { activeKey } from "../../services/store/sql.conversation.store";
+import { replies } from "../../templets/replies";
 import { CustomerRepository } from "../../repository/customer.repository";
 import { ServiceRepository } from "../../repository/service.repository";
 import { BookingRepository } from "../../repository/booking.repository";
@@ -10,7 +12,11 @@ import {
   type Allocatable,
 } from "@sparq/booking";
 import { loadSnapshots } from "../../services/availability-snapshot";
-import { BusinessModule, MenuEntry, WorkflowHandler } from "../../types/handler";
+import {
+  BusinessModule,
+  MenuEntry,
+  WorkflowHandler,
+} from "../../types/handler";
 import { WorkflowContext } from "../../types/workflowContext";
 import { Intent } from "../../types/intent";
 import { ReservationStep } from "./reservation.state";
@@ -30,7 +36,7 @@ export class ReservationHandler implements WorkflowHandler {
   readonly menu: MenuEntry = {
     buttonId: "MENU_RESERVE",
     module: "bookings",
-    emoji: "🍽️",
+    emoji: "",
     title: "Book a Table",
     hint: "reserve a table for your party",
     textHint: "Type *reserve* to book a table",
@@ -47,67 +53,14 @@ export class ReservationHandler implements WorkflowHandler {
   // ─── Entry Point ───────────────────────────────────────────────────────────
 
   async start(ctx: WorkflowContext): Promise<void> {
-    const partySize = ctx.llm?.entities.partySize;
-    const date = ctx.llm?.entities.date;
-    const time = ctx.llm?.entities.time;
-    const userId = ctx.message.userId;
-
-    if (partySize && date && time) {
-      await this.conversationStore.set(this.key(ctx), {
-        flowId: "RESERVATION",
-        intent: Intent.RESERVE_TABLE,
-        step: ReservationStep.WAITING_CUSTOMER_DETAILS,
-        data: {
-          userId,
-          metadata: { partySize, reservationDate: date, reservationTime: time },
-          detailFields: [
-            { id: "name", label: "What name should the reservation be under?", required: true },
-          ],
-          detailIndex: 0,
-          collectedDetails: {},
-        },
-        expiresAt: Date.now() + TTL,
-      });
-
-      await ctx.whatsapp.sendTextMessage(
-        `Perfect! A table for *${partySize} guest(s)* on *${date}* at *${time}*.\n\nWhat name should the reservation be under?`,
-      );
-      return;
-    }
-
-    // Otherwise, collect party size first
     await this.conversationStore.set(this.key(ctx), {
       flowId: "RESERVATION",
       intent: Intent.RESERVE_TABLE,
-      step: partySize
-        ? date
-          ? ReservationStep.WAITING_TIME
-          : ReservationStep.WAITING_DATE
-        : ReservationStep.WAITING_PARTY_SIZE,
-      data: {
-        userId,
-        metadata: {
-          partySize: partySize ?? null,
-          reservationDate: date ?? null,
-          reservationTime: time ?? null,
-        },
-      },
+      step: ReservationStep.WAITING_PARTY_SIZE,
+      data: { userId: ctx.message.userId, metadata: {} },
       expiresAt: Date.now() + TTL,
     });
-
-    if (!partySize) {
-      await ctx.whatsapp.sendTextMessage(
-        `🍽️ Let's book you a table! How many people will be attending? (e.g., *2*, *4*, *6*)`,
-      );
-    } else if (!date) {
-      await ctx.whatsapp.sendTextMessage(
-        `Great — for *${partySize} guest(s)*! 🎉\n\nWhat date would you like? (e.g., *August 15* or *2026-08-15*)`,
-      );
-    } else {
-      await ctx.whatsapp.sendTextMessage(
-        `Perfect — *${partySize} guest(s)* on *${date}*. What time? (e.g., *7:00 PM* or *19:00*)`,
-      );
-    }
+    await ctx.whatsapp.sendTextMessage("How many guests will be attending?");
   }
 
   async resume(ctx: WorkflowContext): Promise<void> {
@@ -134,7 +87,7 @@ export class ReservationHandler implements WorkflowHandler {
 
   private async handlePartySize(ctx: WorkflowContext): Promise<void> {
     const text = ctx.message.text.trim();
-    const partySize = parseInt(text, 10);
+    const partySize = /^\d+$/.test(text) ? Number(text) : NaN;
 
     if (isNaN(partySize) || partySize < 1 || partySize > 500) {
       await ctx.whatsapp.sendTextMessage(
@@ -156,7 +109,7 @@ export class ReservationHandler implements WorkflowHandler {
     });
 
     await ctx.whatsapp.sendTextMessage(
-      `Table for *${partySize}*! 🎉\n\nWhat date? (e.g., *Tomorrow*, *August 15* or *2026-08-15*)`,
+      `Please enter the reservation date (YYYY-MM-DD).`,
     );
   }
 
@@ -176,9 +129,7 @@ export class ReservationHandler implements WorkflowHandler {
       expiresAt: Date.now() + TTL,
     });
 
-    await ctx.whatsapp.sendTextMessage(
-      `Got it — *${dateText}* ✅\n\nWhat time? (e.g., *7:00 PM* or *19:00*)`,
-    );
+    await ctx.whatsapp.sendTextMessage(replies.time);
   }
 
   // ─── Step: Time → find a free table ─────────────────────────────────────────
@@ -207,7 +158,7 @@ export class ReservationHandler implements WorkflowHandler {
     if (!table) {
       await this.conversationStore.delete(this.key(ctx));
       await ctx.whatsapp.sendTextMessage(
-        `Sorry, we're fully booked for *${partySize} guest(s)* at that time 😕 Please try another date or time — type *reserve* to start again.`,
+        `Sorry, we're fully booked for *${partySize} guest(s)* at that time. Please try another date or time.`,
       );
       return;
     }
@@ -215,10 +166,15 @@ export class ReservationHandler implements WorkflowHandler {
     const withTable = {
       ...data,
       tableId: table.id,
+      selectedServiceId: cfg.serviceId ?? undefined,
       tableName: table.name,
       metadata: { ...meta, reservationTime: timeText },
       detailFields: [
-        { id: "name", label: "What name should the reservation be under?", required: true },
+        {
+          id: "name",
+          label: "What name should the reservation be under?",
+          required: true,
+        },
         { id: "phone", label: "A contact phone number? (or type 'skip')" },
         { id: "notes", label: "Any special requests? (or type 'skip')" },
       ],
@@ -227,10 +183,9 @@ export class ReservationHandler implements WorkflowHandler {
     };
 
     // Check for existing customer to pre-fill
-    const customer = await this.customerRepository.findByPhone(
-      ctx.message.customerWaId,
-      ctx.message.phoneNumberId,
-      ctx.message.channel ?? "WHATSAPP",
+    const customer = await this.customerRepository.findById(
+      ctx.message.customerId,
+      ctx.message.userId,
     );
 
     if (customer) {
@@ -240,7 +195,12 @@ export class ReservationHandler implements WorkflowHandler {
         data: { ...withTable, customerId: customer.id },
         expiresAt: Date.now() + TTL,
       });
-      await this.sendConfirmationCard(ctx, withTable, customer.name ?? ctx.message.customerName, {});
+      await this.sendConfirmationCard(
+        ctx,
+        withTable,
+        customer.name ?? ctx.message.customerName,
+        {},
+      );
     } else {
       await this.conversationStore.set(this.key(ctx), {
         ...ctx.state!,
@@ -249,7 +209,7 @@ export class ReservationHandler implements WorkflowHandler {
         expiresAt: Date.now() + TTL,
       });
       await ctx.whatsapp.sendTextMessage(
-        `Good news — *${table.name}* is free! 🎉\n\nAlmost done! What name should the reservation be under?`,
+        `Good news — *${table.name}* is free!\n\nAlmost done! What name should the reservation be under?`,
       );
     }
   }
@@ -261,10 +221,12 @@ export class ReservationHandler implements WorkflowHandler {
     collected: Record<string, string>,
   ): Promise<void> {
     const meta = (data.metadata ?? {}) as Record<string, any>;
-    const notesLine = collected["notes"] ? `\n*Notes:* ${collected["notes"]}` : "";
+    const notesLine = collected["notes"]
+      ? `\n*Notes:* ${collected["notes"]}`
+      : "";
     await ctx.whatsapp.sendInteractiveButtons({
       to: ctx.message.customerWaId,
-      headerText: "🍽️ Confirm Reservation",
+      headerText: "Confirm Reservation",
       bodyText:
         `*Name:* ${name}\n` +
         `*Guests:* ${meta["partySize"]}\n` +
@@ -274,8 +236,20 @@ export class ReservationHandler implements WorkflowHandler {
         notesLine +
         `\n\nConfirm this reservation?`,
       buttons: [
-        { type: "reply", reply: { id: "CONFIRM_RES", title: "Yes, confirm!" } },
-        { type: "reply", reply: { id: "CANCEL_RES", title: "Cancel" } },
+        {
+          type: "reply",
+          reply: {
+            id: `CONFIRM_RES:${this.conversationStore.revision}`,
+            title: "Confirm",
+          },
+        },
+        {
+          type: "reply",
+          reply: {
+            id: `CANCEL_RES:${this.conversationStore.revision}`,
+            title: "Cancel",
+          },
+        },
       ],
     });
   }
@@ -337,10 +311,18 @@ export class ReservationHandler implements WorkflowHandler {
   private async handleConfirmation(ctx: WorkflowContext): Promise<void> {
     const reply = ctx.message.interactiveId ?? ctx.message.text.toLowerCase();
 
+    if (
+      !["CONFIRM_RES", "CANCEL_RES", "yes", "confirm", "no", "cancel"].includes(
+        reply,
+      )
+    ) {
+      await ctx.whatsapp.sendTextMessage(replies.confirm);
+      return;
+    }
     if (reply !== "CONFIRM_RES" && reply !== "yes" && reply !== "confirm") {
       await this.conversationStore.delete(this.key(ctx));
       await ctx.whatsapp.sendTextMessage(
-        "Reservation cancelled. Feel free to book again anytime! 🍽️",
+        "Reservation cancelled. Feel free to book again anytime!",
       );
       return;
     }
@@ -352,7 +334,10 @@ export class ReservationHandler implements WorkflowHandler {
     const userId = data.userId ?? ctx.message.userId;
     const partySize = parseInt(meta["partySize"] || "1", 10);
 
-    const parsedStart = this.parseStart(meta["reservationDate"], meta["reservationTime"]);
+    const parsedStart = this.parseStart(
+      meta["reservationDate"],
+      meta["reservationTime"],
+    );
     if (!parsedStart) {
       await ctx.whatsapp.sendTextMessage(
         `I couldn't understand that date/time. Please type *reserve* to start again.`,
@@ -369,7 +354,7 @@ export class ReservationHandler implements WorkflowHandler {
     // Link to the customer record (scoped to this business) while keeping
     // the transaction-time name/phone snapshot on the booking.
     const customer = await this.customerRepository.findOrCreate({
-      phone: collected["phone"] || ctx.message.customerWaId,
+      phone: ctx.message.customerWaId,
       name,
       phoneNumberId: ctx.message.phoneNumberId,
       userId,
@@ -377,11 +362,18 @@ export class ReservationHandler implements WorkflowHandler {
     });
 
     const tableId: string | undefined = data.tableId;
-    const tableService = await this.serviceRepository.findTableService(userId);
+    if (
+      !tableId ||
+      !cfg.serviceId ||
+      cfg.serviceId !== data.selectedServiceId
+    ) {
+      await ctx.whatsapp.sendTextMessage(replies.unavailable);
+      return;
+    }
 
     try {
       await this.bookingRepository.createChecked(
-        `booking:table:${parsed.start.toISOString().slice(0, 10)}`,
+        ctx.state!,
         {
           customer: { connect: { id: customer.id } },
           customerName: name,
@@ -392,7 +384,7 @@ export class ReservationHandler implements WorkflowHandler {
           notes: collected["notes"] || undefined,
           status: "PENDING",
           source: "WHATSAPP",
-          ...(tableService ? { service: { connect: { id: tableService.id } } } : {}),
+          service: { connect: { id: cfg.serviceId } },
           user: { connect: { id: userId } },
           allocations: tableId
             ? { create: [{ resourceId: tableId, role: "TABLE" }] }
@@ -402,14 +394,12 @@ export class ReservationHandler implements WorkflowHandler {
           ownerIds: tableId ? [tableId] : [],
           startTime: parsed.start,
           endTime: parsed.end,
-          bufferMinutes: tableService?.bufferMinutes ?? 0,
+          bufferMinutes: cfg.bufferMinutes,
         },
       );
     } catch (err) {
       if (err instanceof Error && err.message === "SLOT_TAKEN") {
-        await ctx.whatsapp.sendTextMessage(
-          `Sorry, that table was just taken 😕 Please try another time — type *reserve* to start again.`,
-        );
+        await ctx.whatsapp.sendTextMessage(replies.slot);
         await this.conversationStore.delete(this.key(ctx));
         return;
       }
@@ -417,22 +407,21 @@ export class ReservationHandler implements WorkflowHandler {
     }
 
     await ctx.whatsapp.sendTextMessage(
-      `🎉 *Reservation Confirmed!*\n\n` +
-        `👤 Name: ${name}\n` +
-        `👥 Guests: ${partySize}\n` +
-        (data.tableName ? `🪑 Table: ${data.tableName}\n` : "") +
-        `📅 Date: ${meta["reservationDate"]}\n` +
-        `⏰ Time: ${meta["reservationTime"]}\n` +
-        (collected["notes"] ? `📝 Notes: ${collected["notes"]}\n` : "") +
-        `\nWe look forward to hosting you! 😊`,
+      `*Reservation request received*\n\n` +
+        `Name: ${name}\n` +
+        `Guests: ${partySize}\n` +
+        (data.tableName ? `Table: ${data.tableName}\n` : "") +
+        `Date: ${meta["reservationDate"]}\n` +
+        `Time: ${meta["reservationTime"]}\n` +
+        (collected["notes"] ? `Notes: ${collected["notes"]}\n` : "") +
+        `\nYour request is pending confirmation.`,
     );
-
-    await this.conversationStore.delete(this.key(ctx));
   }
 
   /** Parse free-text "August 15" + "7:00 PM" into a Date, or null. */
   private parseStart(dateText: unknown, timeText: unknown): Date | null {
-    if (typeof dateText !== "string" || typeof timeText !== "string") return null;
+    if (typeof dateText !== "string" || typeof timeText !== "string")
+      return null;
     const start = new Date(`${dateText.trim()} ${timeText.trim()}`);
     return isNaN(start.getTime()) ? null : start;
   }
@@ -462,7 +451,12 @@ export class ReservationHandler implements WorkflowHandler {
     partySize: number,
     start: Date,
     end: Date,
-    cfg: { durationMinutes: number; bufferMinutes: number; serviceId: string | null; linked: Allocatable[] },
+    cfg: {
+      durationMinutes: number;
+      bufferMinutes: number;
+      serviceId: string | null;
+      linked: Allocatable[];
+    },
   ): Promise<{ id: string; name: string } | null> {
     const tables = await this.resourceRepository.findActiveTables(userId);
     const candidates = resolveCandidates({
@@ -480,7 +474,12 @@ export class ReservationHandler implements WorkflowHandler {
     if (candidates.length === 0) return null;
 
     const ids = candidates.map((c) => c.id);
-    const { hours, timeOffs, busy, timeZone: tz } = await loadSnapshots(
+    const {
+      hours,
+      timeOffs,
+      busy,
+      timeZone: tz,
+    } = await loadSnapshots(
       userId,
       ids,
       start,
@@ -528,6 +527,6 @@ export class ReservationHandler implements WorkflowHandler {
   // ─── Helpers ────────────────────────────────────────────────────────────────
 
   private key(ctx: WorkflowContext) {
-    return `${ctx.message.phoneNumberId}:${ctx.message.customerWaId}`;
+    return activeKey(ctx.message.customerId);
   }
 }

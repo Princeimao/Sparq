@@ -1,6 +1,7 @@
 export type MessageChannel = "WHATSAPP" | "INSTAGRAM";
 
 export interface IncomingMessage {
+  customerId: string;
   /** Absent in legacy payloads — always WHATSAPP there. */
   channel?: MessageChannel;
   messageId: string;

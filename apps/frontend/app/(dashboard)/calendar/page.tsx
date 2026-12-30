@@ -1,29 +1,18 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { animate, stagger } from "animejs";
+import Link from "next/link";
 import { motion, useReducedMotion } from "framer-motion";
 import { toast } from "sonner";
-import {
-  ChevronLeft,
-  ChevronRight,
-  Plus,
-} from "lucide-react";
+import { ChevronLeft, ChevronRight, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { SlidePills } from "@/components/bits/SlidePills";
-import { useAppSelector } from "@/lib/store";
 import { listBookings, type Booking } from "@/lib/bookings";
-import {
-  listResources,
-  listStaff,
-  listTimeOff,
-  type TimeOff,
-} from "@/lib/resources";
+import { listResources, listStaff, listTimeOff, type TimeOff } from "@/lib/resources";
 import { BookingDrawer } from "@/components/calendar/BookingDrawer";
 import { NewBookingDialog } from "@/components/calendar/NewBookingDialog";
 import { DayTimeline } from "@/components/calendar/DayTimeline";
-import { SemiRing } from "@/components/calendar/SemiRing";
 import {
   BookingCalendar,
   toCalBlocks,
@@ -31,28 +20,12 @@ import {
   type CalBlock,
   type CalBooking,
 } from "@/components/calendar/BookingCalendar";
-import { AnimatedList } from "@/components/bits/AnimatedList";
 import { FuseButton } from "@/components/bits/FuseButton";
 import { cn } from "@/lib/utils";
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
 const HOUR_PX = 56;
-
-const PALETTE = [
-  { bg: "bg-emerald-200/80 dark:bg-emerald-900/60", pill: "bg-emerald-600/90", text: "text-emerald-950 dark:text-emerald-100" },
-  { bg: "bg-sky-200/80 dark:bg-sky-900/60", pill: "bg-sky-600/90", text: "text-sky-950 dark:text-sky-100" },
-  { bg: "bg-amber-200/80 dark:bg-amber-900/60", pill: "bg-amber-600/90", text: "text-amber-950 dark:text-amber-100" },
-  { bg: "bg-pink-200/80 dark:bg-pink-900/60", pill: "bg-pink-600/90", text: "text-pink-950 dark:text-pink-100" },
-  { bg: "bg-violet-200/80 dark:bg-violet-900/60", pill: "bg-violet-600/90", text: "text-violet-950 dark:text-violet-100" },
-  { bg: "bg-teal-200/80 dark:bg-teal-900/60", pill: "bg-teal-600/90", text: "text-teal-950 dark:text-teal-100" },
-];
-
-function colorFor(key: string) {
-  let h = 0;
-  for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) >>> 0;
-  return PALETTE[h % PALETTE.length]!;
-}
 
 function startOfWeek(d: Date): Date {
   const c = new Date(d);
@@ -68,13 +41,6 @@ function addDays(d: Date, n: number): Date {
   return c;
 }
 
-function greeting(): string {
-  const h = new Date().getHours();
-  if (h < 12) return "Good morning";
-  if (h < 17) return "Good afternoon";
-  return "Good evening";
-}
-
 function fmtTime(iso: string): string {
   return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
@@ -83,7 +49,9 @@ function fmtTime(iso: string): string {
 
 export default function CalendarPage() {
   const reduceMotion = useReducedMotion();
-  const { user } = useAppSelector((state) => state.auth);
+  const [staffFilter, setStaffFilter] = useState("");
+  const [revision, refresh] = useState(0);
+  const [blockVersion, reloadBlocks] = useState(0);
   const gridRef = useRef<HTMLDivElement>(null);
 
   const [view, setView] = useState<"day" | "week" | "month">("month");
@@ -92,7 +60,7 @@ export default function CalendarPage() {
   const [blocks, setBlocks] = useState<TimeOff[]>([]);
   const [staffOptions, setStaffOptions] = useState<{ id: string; name: string }[]>([]);
   const [resourceOptions, setResourceOptions] = useState<{ id: string; name: string }[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [resolved, setResolved] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
   const [bookingOpen, setBookingOpen] = useState(false);
   const [slotSeed, setSlotSeed] = useState<Date | null>(null);
@@ -120,39 +88,81 @@ export default function CalendarPage() {
     return { from: start.toISOString(), to: addDays(start, 42).toISOString() };
   }, [view, anchor, weekStart]);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await listBookings({ ...range, limit: 200 });
-      setBookings(res.bookings.filter((b) => b.status !== "CANCELLED"));
-    } catch {
-      toast.error("Failed to load bookings");
-    } finally {
-      setLoading(false);
+  const requestKey = JSON.stringify([range, staffFilter, revision]);
+  const loading = requestKey !== resolved;
+  const load = () => refresh((v) => v + 1);
+  useEffect(() => {
+    let current = true;
+    async function fetchBookings() {
+      const rows: Booking[] = [];
+      for (let page = 1; current; page++) {
+        const res = await listBookings({
+          ...range,
+          page,
+          limit: 100,
+          staffId: staffFilter || undefined,
+        });
+        rows.push(...res.bookings);
+        if (page >= (res.pagination?.totalPages ?? 1)) break;
+      }
+      return rows.filter((b) => b.status !== "CANCELLED");
     }
-  }, [range]);
-
-  const loadBlocks = useCallback(async () => {
-    try {
-      const all = await listTimeOff();
-      const from = new Date(range.from).getTime();
-      const to = new Date(range.to).getTime();
-      setBlocks(
-        all.filter((t) => {
-          const s = new Date(t.startDate).getTime();
-          const e = new Date(t.endDate).getTime();
-          return s <= to && e >= from;
-        }),
-      );
-    } catch {
-      // blocks are advisory — bookings still render without them
-    }
-  }, [range]);
+    fetchBookings()
+      .then((rows) => {
+        if (current) setBookings(rows);
+      })
+      .catch(() => {
+        if (current) {
+          setBookings([]);
+          toast.error("Failed to load bookings");
+        }
+      })
+      .finally(() => {
+        if (current) setResolved(requestKey);
+      });
+    return () => {
+      current = false;
+    };
+  }, [requestKey, range, staffFilter]);
 
   useEffect(() => {
-    load();
-    loadBlocks();
-  }, [load, loadBlocks]);
+    let current = true;
+    listTimeOff({ upcoming: false })
+      .then((all) => {
+        if (!current) return;
+        const from = new Date(range.from).getTime();
+        const to = new Date(range.to).getTime();
+        setBlocks(
+          all
+            .map((t) =>
+              t.allDay
+                ? {
+                    ...t,
+                    startDate: new Date(t.allDay.start + "T00:00:00").toISOString(),
+                    endDate: new Date(t.allDay.end + "T00:00:00").toISOString(),
+                  }
+                : t,
+            )
+            .filter((t) => {
+              const s = new Date(t.startDate).getTime();
+              const e = new Date(t.endDate).getTime();
+              return (
+                s < to &&
+                e > from &&
+                (!staffFilter || t.staffId === staffFilter || (!t.staffId && !t.resourceId))
+              );
+            }),
+        );
+      })
+      .catch(() => {
+        if (!current) return;
+        setBlocks([]);
+        toast.error("Could not load holidays and leave.");
+      });
+    return () => {
+      current = false;
+    };
+  }, [range, staffFilter, blockVersion]);
 
   // Staff + spaces for the block dialog scope picker (loaded once).
   useEffect(() => {
@@ -210,7 +220,8 @@ export default function CalendarPage() {
       list.push(b);
       map.set(key, list);
     }
-    for (const list of map.values()) list.sort((a, c) => +new Date(a.startTime) - +new Date(c.startTime));
+    for (const list of map.values())
+      list.sort((a, c) => +new Date(a.startTime) - +new Date(c.startTime));
     return map;
   }, [bookings]);
 
@@ -234,7 +245,7 @@ export default function CalendarPage() {
       calBookings.filter((b) => {
         const s = new Date(b.start).getTime();
         const e = new Date(b.end).getTime();
-        return s <= anchorDayEnd.getTime() && e >= anchorDayStart.getTime();
+        return s <= anchorDayEnd.getTime() && e > anchorDayStart.getTime();
       }),
     [calBookings, anchorDayStart, anchorDayEnd],
   );
@@ -243,57 +254,52 @@ export default function CalendarPage() {
       calBlocks.filter((t) => {
         const s = new Date(t.start).getTime();
         const e = new Date(t.end).getTime();
-        return s <= anchorDayEnd.getTime() && e >= anchorDayStart.getTime();
+        return s <= anchorDayEnd.getTime() && e > anchorDayStart.getTime();
       }),
     [calBlocks, anchorDayStart, anchorDayEnd],
   );
-  const monthDate = useMemo(
-    () => new Date(anchor.getFullYear(), anchor.getMonth(), 1),
-    [anchor],
+  const monthDate = useMemo(() => new Date(anchor.getFullYear(), anchor.getMonth(), 1), [anchor]);
+
+  const agenda = byDay.get(dayKey(anchor)) ?? [];
+  const selectedLabel = anchor.toLocaleDateString("en-US", {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  });
+  const closed = dayCalBlocks.some(
+    (t) =>
+      !t.staffId &&
+      !t.resourceId &&
+      Date.parse(t.start) <= +anchorDayStart &&
+      Date.parse(t.end) >= +anchorDayEnd,
   );
-
-  // Right rail: today's load + up next.
-  const todayList = useMemo(() => {
-    const t = new Date();
-    return (byDay.get(dayKey(t)) ?? []).filter((b) => new Date(b.endTime) >= t);
-  }, [byDay]);
-
-  const loadPercent = useMemo(() => {
-    const openMin = (hours.hi - hours.lo) * 60;
-    if (openMin <= 0) return 0;
-    const bookedMin = todayList.reduce(
-      (sum, b) => sum + (+new Date(b.endTime) - +new Date(b.startTime)) / 60_000,
-      0,
-    );
-    return Math.min(100, (bookedMin / openMin) * 100);
-  }, [todayList, hours]);
-
-  const team = useMemo(() => {
-    const map = new Map<string, { name: string; color: string | null }>();
-    for (const b of bookings) {
-      for (const a of b.allocations) {
-        if (a.staff && !map.has(a.staff.id)) {
-          map.set(a.staff.id, { name: a.staff.name, color: a.staff.color });
-        }
-      }
-    }
-    return [...map.values()].slice(0, 8);
-  }, [bookings]);
-
-  const firstName = user?.name?.split(" ")[0] ?? "there";
   const weekLabel = `${weekDays[0]!.toLocaleDateString(undefined, { month: "short", day: "numeric" })}–${weekDays[6]!.toLocaleDateString(undefined, { month: "short", day: "numeric" })}`;
 
   return (
-    <div className="p-4 sm:p-6 max-w-[1400px] mx-auto space-y-5">
+    <div className="sp-calendar p-4 sm:p-6 max-w-[1500px] mx-auto space-y-5">
       {/* Header */}
       <div className="flex flex-wrap items-center gap-3">
-        <h1 className="text-2xl font-semibold tracking-tight text-ink">
-          {greeting()}, {firstName} 👋
-        </h1>
-        <div className="flex items-center gap-2 ml-auto">
-          <span className="text-xs font-medium px-3 py-1.5 rounded-full bg-ink text-white tabular-nums">
-            {view === "week" ? weekLabel : anchor.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}
-          </span>
+        <div>
+          <p className="sp-label mb-1">Appointments</p>
+          <h1>Calendar</h1>
+        </div>
+        <div className="flex flex-wrap items-center gap-3 sm:ml-auto">
+          <Link className="text-sm font-medium text-brand" href="/holidays">
+            Holidays & leave
+          </Link>
+          <select
+            aria-label="Filter by provider"
+            className="max-w-44 rounded-xl px-3 py-2.5 border border-stone-200 bg-white text-sm"
+            value={staffFilter}
+            onChange={(e) => setStaffFilter(e.target.value)}
+          >
+            <option value="">All providers</option>
+            {staffOptions.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
           <SlidePills
             id="calendar-view"
             size="sm"
@@ -311,20 +317,36 @@ export default function CalendarPage() {
         </div>
       </div>
 
-      <div className="grid xl:grid-cols-[1fr_290px] gap-5 items-start">
+      <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_280px] gap-5 items-start">
         <div ref={gridRef} className="min-w-0">
           {/* Nav (hidden for month — the calendar owns its own nav) */}
           {view !== "month" && (
             <div className="flex items-center gap-1 mb-3">
-              <Button variant="ghost" size="icon" className="size-8 rounded-full" aria-label="Previous"
-                onClick={() => setAnchor((a) => addDays(a, view === "week" ? -7 : -1))}>
+              <strong className="mr-auto">{view === "week" ? weekLabel : selectedLabel}</strong>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-8 rounded-full"
+                aria-label="Previous"
+                onClick={() => setAnchor((a) => addDays(a, view === "week" ? -7 : -1))}
+              >
                 <ChevronLeft className="size-4" />
               </Button>
-              <Button variant="ghost" size="sm" className="rounded-full" onClick={() => setAnchor(new Date())}>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="rounded-full"
+                onClick={() => setAnchor(new Date())}
+              >
                 Today
               </Button>
-              <Button variant="ghost" size="icon" className="size-8 rounded-full" aria-label="Next"
-                onClick={() => setAnchor((a) => addDays(a, view === "week" ? 7 : 1))}>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-8 rounded-full"
+                aria-label="Next"
+                onClick={() => setAnchor((a) => addDays(a, view === "week" ? 7 : 1))}
+              >
                 <ChevronRight className="size-4" />
               </Button>
             </div>
@@ -365,10 +387,12 @@ export default function CalendarPage() {
             <BookingCalendar
               month={monthDate}
               onMonthChange={setAnchor}
+              selected={anchor}
+              onSelectDate={setAnchor}
               bookings={calBookings}
               blocks={calBlocks}
               onBookingClick={setOpenId}
-              onChanged={loadBlocks}
+              onChanged={() => reloadBlocks((v) => v + 1)}
               staffOptions={staffOptions}
               resourceOptions={resourceOptions}
               reduceMotion={!!reduceMotion}
@@ -377,78 +401,85 @@ export default function CalendarPage() {
         </div>
 
         {/* Right rail */}
-        <aside className="space-y-3 xl:sticky xl:top-4">
-          <div className="rounded-[1.4rem] bg-ink/[0.045] p-4">
-            <SemiRing
-              percent={loadPercent}
-              label="Today's load"
-              sublabel={`${todayList.length} booking${todayList.length === 1 ? "" : "s"} today`}
-            />
-          </div>
-          <div className="rounded-[1.4rem] bg-ink/[0.045] p-4">
-            <div className="flex items-center justify-between mb-2">
-              <p className="text-sm font-semibold text-ink">Up next</p>
-              <Badge variant="secondary" className="text-[10px] rounded-full">{todayList.length}</Badge>
+        <aside className="studio-panel xl:sticky xl:top-5">
+          <p className="sp-label mb-3">Day agenda</p>
+          <h2>{selectedLabel}</h2>
+          <div className="flex justify-between items-center mb-4">
+            <button className="text-brand text-xs font-semibold" onClick={() => setView("day")}>
+              Open timeline
+            </button>
+            <div>
+              <button
+                className="sp-icon"
+                aria-label="Previous day"
+                onClick={() => setAnchor(addDays(anchor, -1))}
+              >
+                <ChevronLeft size={16} />
+              </button>
+              <button
+                className="sp-icon"
+                aria-label="Next day"
+                onClick={() => setAnchor(addDays(anchor, 1))}
+              >
+                <ChevronRight size={16} />
+              </button>
             </div>
-            {todayList.length === 0 ? (
-              <p className="text-xs text-ink/50 py-4 text-center">
-                Nothing else today. Enjoy the breather ✨
-              </p>
+          </div>
+          <div className="space-y-2" key={anchor.toDateString()}>
+            {dayCalBlocks.map((t) => (
+              <Link
+                className="block bg-orange-50 text-orange-950 rounded-xl p-3 text-xs"
+                href="/holidays"
+                key={t.id}
+              >
+                {t.reason ?? "Time off"} · {t.staffName ?? t.resourceName ?? "Everyone"}
+              </Link>
+            ))}
+            {loading ? (
+              <p className="text-stone-500">Loading…</p>
+            ) : agenda.length === 0 && !closed ? (
+              <p className="py-5 text-sm text-stone-500">No appointments on this day.</p>
             ) : (
-              <AnimatedList delay={700} cap={5}>
-                {todayList.slice(0, 6).map((b) => {
-                  const c = colorFor(b.service?.id ?? b.id);
-                  return (
-                    <button
-                      key={b.id}
-                      onClick={() => setOpenId(b.id)}
-                      className="w-full text-left rounded-2xl bg-white px-3 py-2.5 hover:bg-ink/[0.07] transition-colors"
-                    >
-                      <span className={`inline-block text-[10px] font-semibold px-2 py-0.5 rounded-full text-white ${c.pill}`}>
-                        {b.service?.name ?? "Booking"}
-                      </span>
-                      <span className="block text-sm font-medium mt-1 truncate text-ink">
-                        {b.customerName}
-                      </span>
-                      <span className="block text-xs text-ink/50 tabular-nums">
-                        {fmtTime(b.startTime)} – {fmtTime(b.endTime)}
-                      </span>
-                    </button>
-                  );
-                })}
-              </AnimatedList>
+              agenda.map((b, i) => (
+                <motion.button
+                  key={b.id}
+                  initial={{ opacity: 0, y: reduceMotion ? 0 : 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  whileHover={reduceMotion ? {} : { scale: 1.024 }}
+                  transition={{
+                    type: "spring",
+                    stiffness: 440,
+                    damping: 26,
+                    delay: Math.min(i, 4) * 0.025,
+                  }}
+                  className="sp-appointment"
+                  onClick={() => setOpenId(b.id)}
+                >
+                  <span>
+                    {fmtTime(b.startTime)} – {fmtTime(b.endTime)}
+                  </span>
+                  <strong>{b.customerName}</strong>
+                  <small>
+                    {b.service?.name ?? "Booking"} · {b.status.toLowerCase().replaceAll("_", " ")}
+                  </small>
+                </motion.button>
+              ))
             )}
           </div>
-          {team.length > 0 && (
-            <div className="rounded-[1.4rem] bg-ink/[0.045] p-4">
-              <p className="text-sm font-semibold mb-2.5 text-ink">On the books</p>
-              <div className="flex -space-x-2">
-                {team.slice(0, 6).map((m) => (
-                  <span
-                    key={m.name}
-                    title={m.name}
-                    className="size-9 rounded-full border-2 border-paper flex items-center justify-center text-white text-xs font-bold"
-                    style={{ backgroundColor: m.color ?? "#52525b" }}
-                  >
-                    {m.name.charAt(0).toUpperCase()}
-                  </span>
-                ))}
-                {team.length > 6 && (
-                  <span className="size-9 rounded-full border-2 border-paper bg-ink text-white text-[10px] font-bold flex items-center justify-center">
-                    +{team.length - 6}
-                  </span>
-                )}
-              </div>
-            </div>
-          )}
+          <button className="sp-btn w-full mt-5" disabled={closed} onClick={() => setBookingOpen(true)}>
+            {closed ? (
+              "Closed"
+            ) : (
+              <>
+                <Plus size={16} />
+                Book this day
+              </>
+            )}
+          </button>
         </aside>
       </div>
 
-      <BookingDrawer
-        bookingId={openId}
-        onClose={() => setOpenId(null)}
-        onChanged={load}
-      />
+      <BookingDrawer bookingId={openId} onClose={() => setOpenId(null)} onChanged={load} />
       <NewBookingDialog
         open={bookingOpen}
         onOpenChange={(o) => {
@@ -498,13 +529,20 @@ function WeekGrid({
             const isToday = dayKey(d) === todayKey;
             return (
               <div key={i} className="py-2 text-center">
-                <p className={cn("text-[11px] font-medium", isToday ? "text-ink font-bold" : "text-ink/45")}>
+                <p
+                  className={cn(
+                    "text-[11px] font-medium",
+                    isToday ? "text-ink font-bold" : "text-ink/45",
+                  )}
+                >
                   {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][i]}
                 </p>
-                <p className={cn(
-                  "inline-flex items-center justify-center size-7 text-sm rounded-full mt-0.5 tabular-nums",
-                  isToday ? "bg-ink text-white font-bold" : "font-medium text-ink",
-                )}>
+                <p
+                  className={cn(
+                    "inline-flex items-center justify-center size-7 text-sm rounded-full mt-0.5 tabular-nums",
+                    isToday ? "bg-ink text-white font-bold" : "font-medium text-ink",
+                  )}
+                >
                   {d.getDate()}
                 </p>
               </div>
@@ -534,7 +572,7 @@ function WeekGrid({
             const dayBlocks = blocks.filter((t) => {
               const s = new Date(t.startDate).getTime();
               const e = new Date(t.endDate).getTime();
-              return s <= dayEnd.getTime() && e >= dayStart.getTime();
+              return s <= dayEnd.getTime() && e > dayStart.getTime();
             });
             return (
               <div
@@ -543,24 +581,35 @@ function WeekGrid({
                 style={{ height }}
               >
                 {Array.from({ length: rows + 1 }).map((_, r) => (
-                  <span key={r} className="absolute inset-x-1 border-t border-ink/10" style={{ top: r * HOUR_PX }} />
+                  <span
+                    key={r}
+                    className="absolute inset-x-1 border-t border-ink/10"
+                    style={{ top: r * HOUR_PX }}
+                  />
                 ))}
                 {/* now line */}
-                {isToday && (() => {
-                  const mins = (now.getHours() - hours.lo) * 60 + now.getMinutes();
-                  const top = (mins / 60) * HOUR_PX;
-                  if (top < 0 || top > height) return null;
-                  return (
-                    <span className="absolute inset-x-0 z-20 border-t-2 border-red-500 pointer-events-none" style={{ top }}>
-                      <span className="absolute -left-1 -top-[5px] size-2 rounded-full bg-red-500" />
-                    </span>
-                  );
-                })()}
+                {isToday &&
+                  (() => {
+                    const mins = (now.getHours() - hours.lo) * 60 + now.getMinutes();
+                    const top = (mins / 60) * HOUR_PX;
+                    if (top < 0 || top > height) return null;
+                    return (
+                      <span
+                        className="absolute inset-x-0 z-20 border-t-2 border-red-500 pointer-events-none"
+                        style={{ top }}
+                      >
+                        <span className="absolute -left-1 -top-[5px] size-2 rounded-full bg-red-500" />
+                      </span>
+                    );
+                  })()}
                 {/* block bands */}
                 {dayBlocks.map((t) => {
                   const s = new Date(Math.max(new Date(t.startDate).getTime(), dayStart.getTime()));
                   const e = new Date(Math.min(new Date(t.endDate).getTime(), dayEnd.getTime()));
-                  const top = Math.max(0, ((s.getHours() * 60 + s.getMinutes()) / 60 - hours.lo) * HOUR_PX);
+                  const top = Math.max(
+                    0,
+                    ((s.getHours() * 60 + s.getMinutes()) / 60 - hours.lo) * HOUR_PX,
+                  );
                   const h = Math.max(22, ((+e - +s) / 3_600_000) * HOUR_PX - 3);
                   const who = t.staff?.name ?? t.resource?.name ?? "Blocked";
                   return (
@@ -569,11 +618,16 @@ function WeekGrid({
                       title={`${who}${t.reason ? ` — ${t.reason}` : ""} (${fmtTime(t.startDate)}–${fmtTime(t.endDate)})`}
                       initial={reduceMotion ? false : { opacity: 0, scaleX: 0.7 }}
                       animate={{ opacity: 1, scaleX: 1 }}
-                      style={{ top, height: h, transformOrigin: "left center" }}
+                      style={{
+                        top,
+                        height: Math.min(h, Math.max(0, height - top)),
+                        transformOrigin: "left center",
+                      }}
                       className="absolute inset-x-1 z-10 rounded-lg bg-red-500/20 px-1.5 py-1 overflow-hidden pointer-events-none"
                     >
                       <p className="text-[9px] font-semibold text-red-700 truncate leading-tight">
-                        {who}{t.reason ? ` · ${t.reason}` : ""}
+                        {who}
+                        {t.reason ? ` · ${t.reason}` : ""}
                       </p>
                     </motion.div>
                   );
@@ -583,7 +637,9 @@ function WeekGrid({
                   const e = new Date(b.endTime);
                   const top = ((s.getHours() * 60 + s.getMinutes()) / 60 - hours.lo) * HOUR_PX;
                   const h = Math.max(30, ((+e - +s) / 3_600_000) * HOUR_PX - 3);
-                  const who = b.allocations.map((a) => a.staff?.name ?? a.resource?.name).filter(Boolean)[0];
+                  const who = b.allocations
+                    .map((a) => a.staff?.name ?? a.resource?.name)
+                    .filter(Boolean)[0];
                   return (
                     <motion.button
                       key={b.id}
@@ -600,7 +656,8 @@ function WeekGrid({
                         {b.customerName}
                       </span>
                       <span className="block text-[9px] text-white/60 truncate tabular-nums">
-                        {(b.service?.name ?? "Booking").slice(0, 16)} · {fmtTime(b.startTime)}–{fmtTime(b.endTime)}
+                        {(b.service?.name ?? "Booking").slice(0, 16)} · {fmtTime(b.startTime)}–
+                        {fmtTime(b.endTime)}
                       </span>
                       {who && h > 60 && (
                         <span className="flex items-center gap-1 text-[9px] mt-0.5 truncate text-white/75">
@@ -621,4 +678,3 @@ function WeekGrid({
     </div>
   );
 }
-

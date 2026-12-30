@@ -40,24 +40,34 @@ const verifySchema = z.object({
 
 // ─── Authenticated billing APIs ─────────────────────────────────────────────
 
+router.get("/usage", authenticate, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const userId = req.user!.userId;
+    const now = new Date();
+    const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    const [messages, products, services] = await prisma.$transaction([
+      prisma.message.count({ where: { userId, direction: "OUTBOUND", createdAt: { gte: start } } }),
+      prisma.product.count({ where: { userId } }),
+      prisma.service.count({ where: { userId } }),
+    ]);
+    res.json(new ApiResponse({ messages, catalog: products + services, start }, "Usage fetched", true));
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.get("/plans", authenticate, (_req, res) => {
   res.json(new ApiResponse(listPlans(), "Plans fetched successfully", true));
 });
 
-router.get(
-  "/subscription",
-  authenticate,
-  async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const data = await getCurrentSubscription(req.user!.userId);
-      res.json(
-        new ApiResponse(data, "Subscription fetched successfully", true),
-      );
-    } catch (error) {
-      next(error);
-    }
-  },
-);
+router.get("/subscription", authenticate, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const data = await getCurrentSubscription(req.user!.userId);
+    res.json(new ApiResponse(data, "Subscription fetched successfully", true));
+  } catch (error) {
+    next(error);
+  }
+});
 
 router.post(
   "/subscriptions",
@@ -74,9 +84,7 @@ router.post(
         email: user?.email,
         name: user?.name ?? undefined,
       });
-      res
-        .status(201)
-        .json(new ApiResponse(data, "Subscription created", true));
+      res.status(201).json(new ApiResponse(data, "Subscription created", true));
     } catch (error) {
       next(error);
     }
@@ -123,17 +131,8 @@ router.delete(
   validateBody(cancelSchema),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const data = await cancelSubscription(
-        req.user!.userId,
-        req.body.atPeriodEnd,
-      );
-      res.json(
-        new ApiResponse(
-          { subscription: data },
-          "Subscription cancelled",
-          true,
-        ),
-      );
+      const data = await cancelSubscription(req.user!.userId, req.body.atPeriodEnd);
+      res.json(new ApiResponse({ subscription: data }, "Subscription cancelled", true));
     } catch (error) {
       next(error);
     }
@@ -147,11 +146,7 @@ router.post(
   validateBody(verifySchema),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const {
-        razorpay_payment_id,
-        razorpay_subscription_id,
-        razorpay_signature,
-      } = req.body;
+      const { razorpay_payment_id, razorpay_subscription_id, razorpay_signature } = req.body;
       if (!env.RAZORPAY_KEY_SECRET) {
         res.status(503).json({ error: "Billing is not configured." });
         return;
@@ -167,58 +162,39 @@ router.post(
         return;
       }
       const data = await getCurrentSubscription(req.user!.userId);
-      res.json(
-        new ApiResponse(
-          { subscription: data, verified: true },
-          "Payment verified",
-          true,
-        ),
-      );
+      res.json(new ApiResponse({ subscription: data, verified: true }, "Payment verified", true));
     } catch (error) {
       next(error);
     }
   },
 );
 
-router.get(
-  "/payments",
-  authenticate,
-  async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const limit = Math.min(
-        parseInt(req.query.limit as string) || 20,
-        100,
-      );
-      const data = await listPayments(req.user!.userId, limit);
-      res.json(new ApiResponse(data, "Payments fetched successfully", true));
-    } catch (error) {
-      next(error);
-    }
-  },
-);
+router.get("/payments", authenticate, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const limit = Math.min(parseInt(req.query.limit as string) || 20, 100);
+    const data = await listPayments(req.user!.userId, limit);
+    res.json(new ApiResponse(data, "Payments fetched successfully", true));
+  } catch (error) {
+    next(error);
+  }
+});
 
 // ─── Public Razorpay webhook (signature-verified, idempotent) ────────────────
 
-router.post(
-  "/webhooks/razorpay",
-  async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      // Raw body is captured in app.ts (express.json verify callback).
-      const rawBody: string | undefined = (req as Request & { rawBody?: string })
-        .rawBody;
-      const signature = req.headers["x-razorpay-signature"] as
-        | string
-        | undefined;
-      if (!rawBody) {
-        res.status(400).json({ error: "Missing raw body" });
-        return;
-      }
-      await processRazorpayWebhook(rawBody, signature);
-      res.json({ status: "ok" });
-    } catch (error) {
-      next(error);
+router.post("/webhooks/razorpay", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    // Raw body is captured in app.ts (express.json verify callback).
+    const rawBody: string | undefined = (req as Request & { rawBody?: string }).rawBody;
+    const signature = req.headers["x-razorpay-signature"] as string | undefined;
+    if (!rawBody) {
+      res.status(400).json({ error: "Missing raw body" });
+      return;
     }
-  },
-);
+    await processRazorpayWebhook(rawBody, signature);
+    res.json({ status: "ok" });
+  } catch (error) {
+    next(error);
+  }
+});
 
 export default router;

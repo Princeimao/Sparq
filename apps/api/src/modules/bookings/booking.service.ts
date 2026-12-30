@@ -1,3 +1,4 @@
+import { dayWindow } from "../availability/closures";
 import {
   AllocationError,
   allocate,
@@ -17,10 +18,7 @@ import {
   assertStaffOwned,
   resolveBookingCustomer,
 } from "../../lib/tenant";
-import {
-  appointmentAddressRequirement,
-  validateCollectedAddress,
-} from "../../lib/address-policy";
+import { appointmentAddressRequirement, validateCollectedAddress } from "../../lib/address-policy";
 
 export interface BookingInput {
   serviceId?: string;
@@ -194,7 +192,14 @@ async function snapshotsFor(
   const [hours, timeOffs, breakRows, bookings] = await Promise.all([
     prisma.availability.findMany({
       where: ownerFilter,
-      select: { staffId: true, resourceId: true, dayOfWeek: true, startTime: true, endTime: true, isActive: true },
+      select: {
+        staffId: true,
+        resourceId: true,
+        dayOfWeek: true,
+        startTime: true,
+        endTime: true,
+        isActive: true,
+      },
     }),
     prisma.timeOff.findMany({
       where: {
@@ -287,15 +292,34 @@ export async function dayAvailability(
   date: string,
   partySize?: number,
   onlyOwnerId?: string,
-): Promise<{ slots: { start: string; end: string; options: { id: string; kind: string; name: string }[] }[]; timezone: string; ownerImplicit: boolean }> {
+): Promise<{
+  slots: { start: string; end: string; options: { id: string; kind: string; name: string }[] }[];
+  timezone: string;
+  ownerImplicit: boolean;
+}> {
   const loaded = await loadService(userId, serviceId);
   const tz = await businessTimezone(userId);
   const candidates = (await candidatePool(userId, loaded, partySize)).filter(
     (c) => !onlyOwnerId || c.id === onlyOwnerId,
   );
   const ownerImplicit = candidates.length === 0;
-  const dayStart = new Date(`${date}T00:00:00Z`);
-  const dayEnd = new Date(`${date}T23:59:59Z`);
+  const { dayStart, dayEnd } = dayWindow(date, tz);
+  if (
+    ownerImplicit &&
+    (onlyOwnerId || loaded.row.requiresPartySize || loaded.row.assignmentMode === "CUSTOMER_CHOICE")
+  )
+    return { slots: [], timezone: tz, ownerImplicit };
+  const closures = await prisma.timeOff.findMany({
+    where: {
+      userId,
+      staffId: null,
+      resourceId: null,
+      startDate: { lt: dayEnd },
+      endDate: { gt: dayStart },
+    },
+    select: { startDate: true, endDate: true },
+  });
+  const closed = closures.map((c) => ({ ...c, ownerId: "__business__" }));
 
   const names = new Map<string, { kind: string; name: string }>();
   for (const s of loaded.staff) names.set(s.id, { kind: "STAFF", name: s.name });
@@ -310,7 +334,10 @@ export async function dayAvailability(
     if (windows.length === 0) {
       const profile = await prisma.businessProfile.findUnique({ where: { userId } });
       const biz = businessHoursWindows(
-        profile?.operatingHours as Record<string, { open: string; close: string; closed?: boolean }> | null,
+        profile?.operatingHours as Record<
+          string,
+          { open: string; close: string; closed?: boolean }
+        > | null,
         "__business__",
       );
       windows = biz.length > 0 ? biz : defaultDayWindows();
@@ -325,39 +352,43 @@ export async function dayAvailability(
         now: new Date(),
       },
       windows.map((w) => ({ ...w, ownerId: "__union__" })),
-      snap.timeOffs,
-      snap.busy,
+      closed,
+      [],
       tz,
     );
     // Per-slot eligible options (capacity + free at that slot).
-    const withOptions = slots.map((s) => {
-      const options = candidates
-        .filter((c) => {
-          if (partySize != null && c.capacity != null && c.capacity < partySize) return false;
-          return true;
-        })
-        .filter((c) => {
-          try {
-            allocate({
-              service: { ...toServiceConfig(loaded.row), assignmentMode: "CUSTOMER_CHOICE" },
-              start: s.start,
-              end: s.end,
-              partySize,
-              choiceId: c.id,
-              candidates: [c],
-              hours: snap.hours.filter((h) => h.ownerId === c.id),
-              timeOffs: snap.timeOffs.filter((t) => t.ownerId === c.id),
-              busy: snap.busy.filter((b) => b.ownerId === c.id),
-              timeZone: tz,
-            });
+    // Only business closures apply to all providers. Test busy periods and
+    // individual leave per candidate below, and merge overlapping schedules.
+    const withOptions = [...new Map(slots.map((s) => [s.start.getTime(), s])).values()]
+      .sort((a, b) => +a.start - +b.start)
+      .map((s) => {
+        const options = candidates
+          .filter((c) => {
+            if (partySize != null && c.capacity != null && c.capacity < partySize) return false;
             return true;
-          } catch {
-            return false;
-          }
-        })
-        .map((c) => ({ id: c.id, kind: c.kind, name: names.get(c.id)?.name ?? c.id }));
-      return { start: s.start.toISOString(), end: s.end.toISOString(), options };
-    });
+          })
+          .filter((c) => {
+            try {
+              allocate({
+                service: { ...toServiceConfig(loaded.row), assignmentMode: "CUSTOMER_CHOICE" },
+                start: s.start,
+                end: s.end,
+                partySize,
+                choiceId: c.id,
+                candidates: [c],
+                hours: snap.hours.filter((h) => h.ownerId === c.id),
+                timeOffs: snap.timeOffs.filter((t) => t.ownerId === c.id),
+                busy: snap.busy.filter((b) => b.ownerId === c.id),
+                timeZone: tz,
+              });
+              return true;
+            } catch {
+              return false;
+            }
+          })
+          .map((c) => ({ id: c.id, kind: c.kind, name: names.get(c.id)?.name ?? c.id }));
+        return { start: s.start.toISOString(), end: s.end.toISOString(), options };
+      });
     return { slots: withOptions.filter((s) => s.options.length > 0), timezone: tz, ownerImplicit };
   }
 
@@ -377,8 +408,19 @@ export async function dayAvailability(
       now: new Date(),
     },
     (biz.length > 0 ? biz : defaultDayWindows()).map((w) => ({ ...w, ownerId: "__union__" })),
-    [],
-    [],
+    closed,
+    (
+      await prisma.booking.findMany({
+        where: {
+          userId,
+          serviceId,
+          status: { not: "CANCELLED" },
+          startTime: { lt: dayEnd },
+          endTime: { gt: dayStart },
+        },
+        select: { startTime: true, endTime: true },
+      })
+    ).map((b) => ({ ...b, ownerId: "__business__" })),
     tz,
   );
   return {
@@ -412,7 +454,8 @@ async function resolveVisitAddress(
   if (serviceLocation === "AT_CUSTOMER" && locationChoice === "AT_BUSINESS") {
     throw new ApiError(422, "This offering is only available as a home visit");
   }
-  const effective = locationChoice ?? (serviceLocation === "AT_CUSTOMER" ? "AT_CUSTOMER" : "AT_BUSINESS");
+  const effective =
+    locationChoice ?? (serviceLocation === "AT_CUSTOMER" ? "AT_CUSTOMER" : "AT_BUSINESS");
   const req = appointmentAddressRequirement(serviceLocation as never, effective);
   if (!req.required) return undefined;
   if (visitAddress?.addressId) {
@@ -457,7 +500,9 @@ export async function createBooking(userId: string, input: BookingInput) {
 
   const start = new Date(input.startTime);
   if (isNaN(start.getTime())) throw new ApiError(422, "Invalid start time");
-  const end = input.endTime ? new Date(input.endTime) : new Date(start.getTime() + cfg.duration * 60_000);
+  const end = input.endTime
+    ? new Date(input.endTime)
+    : new Date(start.getTime() + cfg.duration * 60_000);
   if (isNaN(end.getTime()) || end <= start) throw new ApiError(422, "Invalid booking period");
 
   if (cfg.requiresPartySize && (input.partySize == null || input.partySize <= 0)) {
@@ -475,7 +520,8 @@ export async function createBooking(userId: string, input: BookingInput) {
     input.locationChoice ?? (loaded.row.locationMode === "AT_CUSTOMER" ? "AT_CUSTOMER" : "AT_BUSINESS");
 
   const candidates = await candidatePool(userId, loaded, input.partySize);
-  const ownerImplicit = candidates.length === 0 && cfg.assignmentMode !== "CUSTOMER_CHOICE";
+  const ownerImplicit =
+    candidates.length === 0 && !cfg.requiresPartySize && cfg.assignmentMode !== "CUSTOMER_CHOICE";
   if (candidates.length === 0 && !ownerImplicit) {
     throw new ApiError(422, "This offering has no bookable options configured yet");
   }
@@ -518,6 +564,35 @@ export async function createBooking(userId: string, input: BookingInput) {
   }
 
   const booking = await prisma.$transaction(async (tx) => {
+    await acquireAdvisoryLock(tx, "booking:" + userId);
+    const owners = [...allocation.staffIds, ...allocation.resourceIds];
+    const blocked = await tx.timeOff.findFirst({
+      where: {
+        userId,
+        startDate: { lt: new Date(end.getTime() + padMs) },
+        endDate: { gt: start },
+        OR: [
+          { staffId: null, resourceId: null },
+          { staffId: { in: owners } },
+          { resourceId: { in: owners } },
+        ],
+      },
+      select: { id: true },
+    });
+    if (blocked) throw new ApiError(409, "This time is blocked by a holiday or leave.");
+    if (
+      ownerImplicit &&
+      (await tx.booking.findFirst({
+        where: {
+          userId,
+          serviceId: loaded.row.id,
+          status: { not: "CANCELLED" },
+          startTime: { lt: new Date(end.getTime() + padMs) },
+          endTime: { gt: new Date(start.getTime() - padMs) },
+        },
+      }))
+    )
+      throw new ApiError(409, "This time is already booked.");
     await acquireAdvisoryLock(tx, `booking:${loaded.row.id}:${start.toISOString().slice(0, 10)}`);
 
     // Re-check chosen owners inside the lock (kills the check-then-act race).
@@ -625,7 +700,26 @@ export async function reassignBooking(
   }
   // Freedom at the booking's own time (excluding the booking itself).
   return prisma.$transaction(async (tx) => {
-    await acquireAdvisoryLock(tx, `booking:${existing.serviceId ?? "nosvc"}:${existing.startTime.toISOString().slice(0, 10)}`);
+    await acquireAdvisoryLock(tx, "booking:" + userId);
+    const owners = [input.staffId, input.resourceId].filter(Boolean) as string[];
+    const blocked = await tx.timeOff.findFirst({
+      where: {
+        userId,
+        startDate: { lt: existing.endTime },
+        endDate: { gt: existing.startTime },
+        OR: [
+          { staffId: null, resourceId: null },
+          { staffId: { in: owners } },
+          { resourceId: { in: owners } },
+        ],
+      },
+      select: { id: true },
+    });
+    if (blocked) throw new ApiError(409, "This time is blocked by a holiday or leave.");
+    await acquireAdvisoryLock(
+      tx,
+      `booking:${existing.serviceId ?? "nosvc"}:${existing.startTime.toISOString().slice(0, 10)}`,
+    );
     for (const ownerId of [input.staffId, input.resourceId].filter(Boolean) as string[]) {
       const clash = await tx.booking.findFirst({
         where: {
@@ -646,7 +740,9 @@ export async function reassignBooking(
     await tx.bookingAllocation.createMany({
       data: [
         ...(input.staffId ? [{ bookingId: existing.id, staffId: input.staffId, role: "PRIMARY" }] : []),
-        ...(input.resourceId ? [{ bookingId: existing.id, resourceId: input.resourceId, role: "PRIMARY" }] : []),
+        ...(input.resourceId
+          ? [{ bookingId: existing.id, resourceId: input.resourceId, role: "PRIMARY" }]
+          : []),
       ],
     });
     return tx.booking.findUniqueOrThrow({ where: { id: existing.id }, include: bookingInclude });

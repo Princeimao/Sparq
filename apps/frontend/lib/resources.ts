@@ -94,6 +94,8 @@ export async function getStaff(id: string): Promise<{
 }
 
 export interface TimeOff {
+  /** Floating calendar dates, end exclusive, for whole business days only. */
+  allDay?: {start:string;end:string};
   id: string;
   staffId: string | null;
   resourceId: string | null;
@@ -167,6 +169,7 @@ export async function setHours(
 }
 
 export async function listTimeOff(scope?: {
+  upcoming?:boolean;
   staffId?: string;
   resourceId?: string;
 }): Promise<TimeOff[]> {
@@ -177,6 +180,7 @@ export async function listTimeOff(scope?: {
 }
 
 export async function addTimeOff(input: {
+  everyone?: boolean;
   staffId?: string;
   resourceId?: string;
   startDate: string;

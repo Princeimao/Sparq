@@ -14,6 +14,7 @@ interface Draft {
   name: string;
   description: string;
   image: string;
+  uploading: boolean;
   price: string;
   stock: string;
 }
@@ -22,6 +23,7 @@ const fresh = (): Draft => ({
   name: "",
   description: "",
   image: "",
+  uploading: false,
   price: "",
   stock: "0",
 });
@@ -81,33 +83,38 @@ export function ProductWizard({
           </div>
           <div className="space-y-1.5">
             <Label>Photo</Label>
-            <DropzoneUploader
-              purpose="products"
-              value={d.image.trim() ? [d.image.trim()] : []}
-              onChange={(urls) => onChange({ image: urls[0] ?? "" })}
-              label="Drop a photo here"
-              sublabel="or click to browse — uploads straight to your bucket"
-            />
-            <div className="flex gap-2 items-center">
-              <Input
-                id="pw-image"
-                value={d.image}
-                onChange={(e) => onChange({ image: e.target.value })}
-                placeholder="…or paste an image URL"
-                className="rounded-xl"
-              />
-              {d.image.trim() && (
+            {d.image ? (
+              <div className="flex items-center gap-4 py-2">
                 <ReadableImage
-                  src={d.image.trim()}
-                  alt=""
-                  className="size-10 rounded-xl shrink-0"
+                  src={d.image}
+                  alt="Product photo"
+                  className="size-24 rounded-xl object-cover"
                 />
-              )}
-            </div>
+                <button
+                  type="button"
+                  className="text-sm text-brand"
+                  onClick={() => onChange({ image: "" })}
+                >
+                  Remove photo
+                </button>
+              </div>
+            ) : (
+              <DropzoneUploader
+                purpose="products"
+                value={[]}
+                onChange={(urls) => onChange({ image: urls[0] ?? "" })}
+                onUploadingChange={(uploading) => onChange({ uploading })}
+                label="Drop a photo or choose a file"
+                sublabel="Up to 8 MB"
+              />
+            )}
           </div>
         </div>
       ),
-      validate: (d) => req(d.name, "Give your product a name to continue."),
+      validate: (d) =>
+        d.uploading
+          ? "Wait for the photo to finish uploading."
+          : req(d.name, "Give your product a name to continue."),
     },
     {
       id: "pricing",
@@ -167,11 +174,9 @@ export function ProductWizard({
       ),
       validate: (d) => {
         const p = parseFloat(d.price);
-        if (d.price.trim() === "" || Number.isNaN(p) || p < 0)
-          return "Enter a valid price (0 or more).";
+        if (d.price.trim() === "" || Number.isNaN(p) || p < 0) return "Enter a valid price (0 or more).";
         const s = parseInt(d.stock, 10);
-        if (d.stock.trim() === "" || Number.isNaN(s) || s < 0)
-          return "Stock must be 0 or more.";
+        if (d.stock.trim() === "" || Number.isNaN(s) || s < 0) return "Stock must be 0 or more.";
         return null;
       },
     },
@@ -180,7 +185,14 @@ export function ProductWizard({
       title: "Review",
       hint: "Ready to list it?",
       render: (d) => (
-        <div className="rounded-2xl border border-zinc-200/80 bg-white px-4 py-2">
+        <div className="py-2">
+          {d.image && (
+            <ReadableImage
+              src={d.image}
+              alt="Product photo"
+              className="size-24 mb-4 rounded-xl object-cover"
+            />
+          )}
           <SummaryRow label="Name" value={d.name.trim()} />
           <SummaryRow label="Description" value={d.description.trim()} />
           <SummaryRow
@@ -198,7 +210,7 @@ export function ProductWizard({
       open={open}
       onOpenChange={onOpenChange}
       title="New product"
-      subtitle="List it once — sell it on WhatsApp forever."
+      subtitle="Add a product to your catalog."
       steps={steps}
       initialData={fresh()}
       freshData={fresh}

@@ -1,3 +1,4 @@
+import { CustomerRepository } from "../repository/customer.repository";
 import { Worker, Job } from "bullmq";
 import { redis } from "../config/redis";
 import { prisma } from "../config/prisma";
@@ -8,116 +9,18 @@ import { WhatsAppService } from "../services/whatsapp.service";
 import { InstagramService } from "../services/instagram.service";
 import { LlmService } from "../services/llm.service";
 
-// Store
-import { RedisConversationStore } from "../services/store/redis.conversation.store";
-
-// Repositories
-import { CustomerRepository } from "../repository/customer.repository";
-import { ProductRepository } from "../repository/product.repository";
-import { OrderRepository } from "../repository/order.repository";
-import { ServiceRepository } from "../repository/service.repository";
-import { BookingRepository } from "../repository/booking.repository";
-import { ResourceRepository } from "../repository/resource.repository";
-import { FlowRepository } from "../repository/flow.repository";
-
-// Handlers
-import { OrderHandler } from "../workflow/order/order.handler";
-import { AppointmentHandler } from "../workflow/appointment/appointment.handler";
-import { ReservationHandler } from "../workflow/reservation/reservation.handler";
-import { GreetingHandler } from "../workflow/greeting/greeting.handler";
-import {
-  GoodbyeHandler,
-  HelpHandler,
-  UnknownHandler,
-} from "../workflow/system/system.handlers";
-
-// Engine & Registry
-import { WorkflowEngine } from "../workflow/workflow.engine";
-import { WorkflowRegistry } from "../workflow/workflow.registry";
-import { Intent } from "../types/intent";
+import { buildEngine } from "../workflow/build-engine";
 import { IncomingMessage } from "../types/message";
 
 // Billing gate — independent server-side entitlement check
 import { checkJobEntitlement } from "../guards/subscription.guard";
-
-// ─── Bootstrap ────────────────────────────────────────────────────────────────
-
-/**
- * Build the workflow graph once at startup.
- * All handlers are stateless (state is stored in Redis), so sharing a single
- * instance per worker process is safe and memory-efficient.
- */
-function buildEngine(): WorkflowEngine {
-  // Infrastructure
-  const conversationStore = new RedisConversationStore();
-  const llmService = new LlmService();
-
-  // Repositories
-  const customerRepo = new CustomerRepository();
-  const productRepo = new ProductRepository();
-  const orderRepo = new OrderRepository();
-  const serviceRepo = new ServiceRepository();
-  const bookingRepo = new BookingRepository();
-  const resourceRepo = new ResourceRepository();
-  const flowRepo = new FlowRepository();
-
-  // Handlers
-  const orderHandler = new OrderHandler(
-    productRepo,
-    customerRepo,
-    orderRepo,
-    flowRepo,
-    conversationStore,
-  );
-
-  const appointmentHandler = new AppointmentHandler(
-    serviceRepo,
-    bookingRepo,
-    resourceRepo,
-    customerRepo,
-    flowRepo,
-    conversationStore,
-  );
-
-  const reservationHandler = new ReservationHandler(
-    customerRepo,
-    serviceRepo,
-    bookingRepo,
-    resourceRepo,
-    conversationStore,
-  );
-
-  // Registry — handlers declare their own intents, modules and menu
-  // entries, so adding a flow is one register() call (plus an optional
-  // registerModule() for gate-only intents with no runnable handler yet).
-  const registry = new WorkflowRegistry();
-  registry
-    .register(new GreetingHandler())
-    .register(new GoodbyeHandler())
-    .register(new HelpHandler())
-    .register(new UnknownHandler())
-    .register(orderHandler)
-    .register(appointmentHandler)
-    .register(reservationHandler)
-    .registerModule(
-      [Intent.CANCEL_ORDER, Intent.ORDER_STATUS],
-      "products",
-    )
-    .registerModule(
-      [Intent.RESCHEDULE_APPOINTMENT, Intent.CANCEL_APPOINTMENT],
-      "bookings",
-    )
-    .registerModule([Intent.CANCEL_RESERVATION], "bookings");
-
-  return new WorkflowEngine(conversationStore, llmService, registry);
-}
 
 // ─── Worker ────────────────────────────────────────────────────────────────────
 
 export function startWhatsAppWorker() {
   console.log("[WhatsApp Worker] Initializing BullMQ worker…");
 
-  const engine = buildEngine();
+  const llmService = new LlmService();
 
   const worker = new Worker<WhatsAppJobData>(
     "whatsapp-messages",
@@ -138,17 +41,19 @@ export function startWhatsAppWorker() {
       } = job.data;
 
       console.log(
-        `[Worker:${channel}] Job ${job.id} | from: ${customerWaId} | type: ${messageType ?? "text"} | text: "${text.slice(0, 60)}"`,
+        `[Worker:${channel}] Job ${job.id} | type: ${messageType ?? "text"}`,
       );
 
       try {
         // Resolve the owning user first — the worker never trusts
         // subscription state from the job payload.
         const ownerId =
-          userId ??
-          (channel === "INSTAGRAM"
+          channel === "INSTAGRAM"
             ? await resolveUserIdByPage(pageId ?? "")
-            : await resolveUserId(phoneNumberId));
+            : await resolveUserId(phoneNumberId);
+
+        if (!messageId || (userId && userId !== ownerId))
+          throw new Error("Invalid inbound message scope");
 
         // ── Subscription gate: block billable work without retry ──
         const gate = await checkJobEntitlement(ownerId, "workflow execution");
@@ -204,7 +109,11 @@ export function startWhatsAppWorker() {
         // Build the channel sender for this specific message.
         // WhatsAppService and InstagramService share the ChannelSender
         // surface, so the workflow engine below is channel-blind.
-        const logOutbound = (info: { to: string; type: string; body?: string }) => {
+        const logOutbound = (info: {
+          to: string;
+          type: string;
+          body?: string;
+        }) => {
           void prisma.message
             .create({
               data: {
@@ -216,9 +125,7 @@ export function startWhatsAppWorker() {
                 status: "SENT",
               },
             })
-            .catch((e) =>
-              console.warn("[Worker] outbound log failed:", e),
-            );
+            .catch((e) => console.warn("[Worker] outbound log failed:", e));
         };
 
         const whatsapp =
@@ -241,6 +148,7 @@ export function startWhatsAppWorker() {
 
         // Build the strongly-typed incoming message object
         const incomingMessage: IncomingMessage = {
+          customerId: customer.id,
           channel,
           messageId,
           customerWaId,
@@ -255,7 +163,10 @@ export function startWhatsAppWorker() {
         };
 
         // Run the workflow engine — it decides whether to start or resume
-        await engine.process(incomingMessage, whatsapp);
+        await buildEngine(customer.id, llmService).process(
+          incomingMessage,
+          whatsapp,
+        );
         console.log(`[Worker:${channel}] Job ${job.id} replied OK`);
       } catch (error) {
         const err = error as {
@@ -278,7 +189,7 @@ export function startWhatsAppWorker() {
       connection: redis,
       concurrency: 15,
       limiter: {
-        max: 50,        // max 50 jobs
+        max: 50, // max 50 jobs
         duration: 1000, // per second (WhatsApp rate limit safe zone)
       },
     },
@@ -301,13 +212,17 @@ export function startWhatsAppWorker() {
 
 // ─── Helpers ────────────────────────────────────────────────────────────────────
 
-function mapInboundType(messageType?: string): "TEXT" | "INTERACTIVE" | "TEMPLATE" {
+function mapInboundType(
+  messageType?: string,
+): "TEXT" | "INTERACTIVE" | "TEMPLATE" {
   if (messageType === "interactive" || messageType === "button")
     return "INTERACTIVE";
   return "TEXT";
 }
 
-function mapOutboundType(type: string): "TEXT" | "INTERACTIVE" | "TEMPLATE" | "FLOW" {
+function mapOutboundType(
+  type: string,
+): "TEXT" | "INTERACTIVE" | "TEMPLATE" | "FLOW" {
   if (type === "interactive") return "INTERACTIVE";
   if (type === "template") return "TEMPLATE";
   return "TEXT";

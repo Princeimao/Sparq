@@ -1,15 +1,12 @@
 import { BaseRepository } from "./base.repository";
 
 export class ProductRepository extends BaseRepository {
-  async search(phoneNumberId: string, query: string, limit = 5) {
+  async search(userId: string, query: string, limit = 5) {
     return this.prisma.product.findMany({
       take: limit,
       where: {
-        user: {
-          whatsappIntegrations: {
-            phoneNumberId,
-          },
-        },
+        userId,
+        stock: { gt: 0 },
         name: {
           contains: query,
           mode: "insensitive",
@@ -18,9 +15,9 @@ export class ProductRepository extends BaseRepository {
     });
   }
 
-  async findById(id: string) {
+  async findById(id: string, userId: string) {
     return this.prisma.product.findUnique({
-      where: { id },
+      where: { id, userId, stock: { gt: 0 } },
     });
   }
 }

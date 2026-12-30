@@ -1,3 +1,4 @@
+import { saveClosure, timeOffSchema } from "./closures";
 import { Router, Request, Response, NextFunction } from "express";
 import { z } from "zod";
 import { prisma } from "../../config/prisma";
@@ -21,16 +22,6 @@ const setHoursSchema = z.object({
   hours: z.array(hoursRowSchema).max(28),
 });
 
-const timeOffSchema = z.object({
-  staffId: z.string().cuid().optional(),
-  resourceId: z.string().cuid().optional(),
-  startDate: z.string().datetime(),
-  endDate: z.string().datetime(),
-  reason: z.string().max(300).optional(),
-}).refine((v) => v.staffId || v.resourceId, {
-  message: "Either staffId or resourceId is required",
-});
-
 const setBreaksSchema = z.object({
   staffId: z.string().cuid().optional(),
   resourceId: z.string().cuid().optional(),
@@ -46,35 +37,28 @@ const setBreaksSchema = z.object({
     .max(28),
 });
 
-async function assertScope(
-  userId: string,
-  scope: { staffId?: string; resourceId?: string },
-) {
+async function assertScope(userId: string, scope: { staffId?: string; resourceId?: string }) {
   if (scope.staffId) await assertStaffOwned(userId, scope.staffId);
   else if (scope.resourceId) await assertResourceOwned(userId, scope.resourceId);
   else throw Object.assign(new Error("Either staffId or resourceId is required"), { statusCode: 400 });
 }
 
 // GET /availability/hours?staffId=&resourceId= — weekly schedule
-router.get(
-  "/hours",
-  authenticate,
-  async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const userId = req.user?.userId as string;
-      const staffId = req.query.staffId as string | undefined;
-      const resourceId = req.query.resourceId as string | undefined;
-      await assertScope(userId, { staffId, resourceId });
-      const hours = await prisma.availability.findMany({
-        where: { staffId: staffId ?? null, resourceId: resourceId ?? null },
-        orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
-      });
-      res.json(new ApiResponse({ hours }, "Hours fetched", true));
-    } catch (error) {
-      next(error);
-    }
-  },
-);
+router.get("/hours", authenticate, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const userId = req.user?.userId as string;
+    const staffId = req.query.staffId as string | undefined;
+    const resourceId = req.query.resourceId as string | undefined;
+    await assertScope(userId, { staffId, resourceId });
+    const hours = await prisma.availability.findMany({
+      where: { staffId: staffId ?? null, resourceId: resourceId ?? null },
+      orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
+    });
+    res.json(new ApiResponse({ hours }, "Hours fetched", true));
+  } catch (error) {
+    next(error);
+  }
+});
 
 // PUT /availability/hours — replace the week's schedule for one owner
 router.put(
@@ -110,35 +94,54 @@ router.put(
 );
 
 // GET /availability/time-off?staffId=&resourceId=
-router.get(
-  "/time-off",
-  authenticate,
-  async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const userId = req.user?.userId as string;
-      const staffId = req.query.staffId as string | undefined;
-      const resourceId = req.query.resourceId as string | undefined;
-      const upcoming = req.query.upcoming !== "false";
-      const list = await prisma.timeOff.findMany({
-        where: {
-          userId,
-          ...(staffId || resourceId
-            ? { staffId: staffId ?? null, resourceId: resourceId ?? null }
-            : {}),
-          ...(upcoming ? { endDate: { gte: new Date() } } : {}),
-        },
-        orderBy: { startDate: "asc" },
-        include: {
-          staff: { select: { id: true, name: true } },
-          resource: { select: { id: true, name: true } },
-        },
-      });
-      res.json(new ApiResponse({ timeOff: list }, "Time off fetched", true));
-    } catch (error) {
-      next(error);
-    }
-  },
-);
+router.get("/time-off", authenticate, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const userId = req.user?.userId as string;
+    const staffId = req.query.staffId as string | undefined;
+    const resourceId = req.query.resourceId as string | undefined;
+    const upcoming = req.query.upcoming !== "false";
+    const list = await prisma.timeOff.findMany({
+      where: {
+        userId,
+        ...(staffId || resourceId ? { staffId: staffId ?? null, resourceId: resourceId ?? null } : {}),
+        ...(upcoming ? { endDate: { gte: new Date() } } : {}),
+      },
+      orderBy: { startDate: "asc" },
+      include: {
+        staff: { select: { id: true, name: true } },
+        resource: { select: { id: true, name: true } },
+      },
+    });
+    // A full-day holiday stays on its business date even for remote staff.
+    const profile = await prisma.businessProfile.findUnique({
+      where: { userId },
+      select: { timezone: true },
+    });
+    const timeZone = profile?.timezone || "Asia/Kolkata";
+    const date = new Intl.DateTimeFormat("en-CA", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    });
+    const time = new Intl.DateTimeFormat("en-GB", {
+      timeZone,
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+    });
+    const midnight = (d: Date) => time.format(d) === "00:00:00" && !d.getUTCMilliseconds();
+    const timeOff = list.map((entry) =>
+      midnight(entry.startDate) && midnight(entry.endDate)
+        ? { ...entry, allDay: { start: date.format(entry.startDate), end: date.format(entry.endDate) } }
+        : entry,
+    );
+    res.json(new ApiResponse({ timeOff }, "Time off fetched", true));
+  } catch (error) {
+    next(error);
+  }
+});
 
 // POST /availability/time-off
 router.post(
@@ -148,24 +151,7 @@ router.post(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const userId = req.user?.userId as string;
-      const { staffId, resourceId, startDate, endDate, reason } = req.body;
-      await assertScope(userId, { staffId, resourceId });
-      const start = new Date(startDate);
-      const end = new Date(endDate);
-      if (isNaN(start.getTime()) || isNaN(end.getTime()) || end <= start) {
-        res.status(422).json(new ApiResponse(null, "Invalid time-off period", false));
-        return;
-      }
-      const entry = await prisma.timeOff.create({
-        data: {
-          userId,
-          staffId: staffId ?? null,
-          resourceId: resourceId ?? null,
-          startDate: start,
-          endDate: end,
-          reason,
-        },
-      });
+      const entry = await saveClosure(userId, req.body);
       res.status(201).json(new ApiResponse({ timeOff: entry }, "Time off added", true));
     } catch (error) {
       next(error);
@@ -174,46 +160,38 @@ router.post(
 );
 
 // DELETE /availability/time-off/:id
-router.delete(
-  "/time-off/:id",
-  authenticate,
-  async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const existing = await prisma.timeOff.findFirst({
-        where: { id: req.params.id as string, userId: req.user?.userId as string },
-      });
-      if (!existing) {
-        res.status(404).json(new ApiResponse(null, "Time-off entry not found", false));
-        return;
-      }
-      await prisma.timeOff.delete({ where: { id: existing.id } });
-      res.json(new ApiResponse(null, "Time off removed", true));
-    } catch (error) {
-      next(error);
+router.delete("/time-off/:id", authenticate, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const existing = await prisma.timeOff.findFirst({
+      where: { id: req.params.id as string, userId: req.user?.userId as string },
+    });
+    if (!existing) {
+      res.status(404).json(new ApiResponse(null, "Time-off entry not found", false));
+      return;
     }
-  },
-);
+    await prisma.timeOff.delete({ where: { id: existing.id } });
+    res.json(new ApiResponse(null, "Time off removed", true));
+  } catch (error) {
+    next(error);
+  }
+});
 
 // GET /availability/breaks?staffId=&resourceId= — recurring intraday breaks
-router.get(
-  "/breaks",
-  authenticate,
-  async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const userId = req.user?.userId as string;
-      const staffId = req.query.staffId as string | undefined;
-      const resourceId = req.query.resourceId as string | undefined;
-      await assertScope(userId, { staffId, resourceId });
-      const breaks = await prisma.break.findMany({
-        where: { staffId: staffId ?? null, resourceId: resourceId ?? null },
-        orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
-      });
-      res.json(new ApiResponse({ breaks }, "Breaks fetched", true));
-    } catch (error) {
-      next(error);
-    }
-  },
-);
+router.get("/breaks", authenticate, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const userId = req.user?.userId as string;
+    const staffId = req.query.staffId as string | undefined;
+    const resourceId = req.query.resourceId as string | undefined;
+    await assertScope(userId, { staffId, resourceId });
+    const breaks = await prisma.break.findMany({
+      where: { staffId: staffId ?? null, resourceId: resourceId ?? null },
+      orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
+    });
+    res.json(new ApiResponse({ breaks }, "Breaks fetched", true));
+  } catch (error) {
+    next(error);
+  }
+});
 
 // PUT /availability/breaks — replace breaks for one owner
 router.put(
